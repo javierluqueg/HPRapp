@@ -11,7 +11,7 @@
 <meta name="apple-touch-fullscreen" content="yes">
 <link rel="apple-touch-icon" href="icon-180.png?v=20260716-002">
 <script>
-const APP_VERSION = '20261124-002'
+const APP_VERSION = '20261210-001'
 
 // ── Service Worker ────────────────────────────────────────────────
 if ('serviceWorker' in navigator) {
@@ -570,6 +570,9 @@ async function _reconciliarBorrados(table, snap) {
   return true
 }
 
+// Tablas que ya recibieron la primera foto completa del servidor en esta sesión.
+// La autocorrección diaria solo corre cuando los datos locales están al día con la nube.
+const _tablasAlDia = new Set()
 function initFirebaseSync() {
   // Disconnect previous listeners
   _unsubscribers.forEach(u => u())
@@ -612,6 +615,7 @@ function initFirebaseSync() {
         if (!reconciliada && !snap.metadata.fromCache) {
           reconciliada = true
           try { if (await _reconciliarBorrados(table, snap)) changed = true } catch(e) { console.warn('Reconciliar '+table+':', e.message) }
+          _tablasAlDia.add(table)
         }
         if (changed) { scheduleRefresh(); showSyncStatus('ok') }
       }, err => { showSyncStatus('err'); console.warn('Sync error:', err.message) })
@@ -1027,6 +1031,19 @@ function _descArete(a) {
 }
 function _fmtAreaPot(p, dec=1) { return p?.areaHa > 0 ? p.areaHa.toFixed(dec) + ' ha' : 'área pendiente' }
 
+// ─── Regla única de peso sospechoso (20261210-001) ───
+// Se mide en kg ganados/perdidos, no en g/día: en mediciones cortas (8–24 días) el error
+// normal de báscula (±5 kg) se vuelve cientos de g/día y llenaba la revisión de falsas alarmas.
+// Validada con el pesaje de cierre 30-nov/2-dic-2026: 499 mediciones → 6 alertas
+// (con el filtro anterior de 1.500/-500 g/día eran 74). Ajustable aquí.
+const PESO_TOL_KG = 20        // error de báscula + llenado del animal
+const PESO_GAN_KG_DIA = 1.6   // ganancia máxima creíble por día (incluye compensación tras compra)
+const PESO_PER_KG_DIA = 0.3   // pérdida máxima creíble por día
+const PESO_GPD_MAX_LARGO = 1.5, PESO_DIAS_LARGO = 45  // en mediciones largas, más de 1,5 kg/día es sospechoso
+function pesoSospechoso(kgAnt, kgNuevo, dias) {
+  const d = Math.max(1, dias), dk = kgNuevo - kgAnt
+  return dk > PESO_TOL_KG + PESO_GAN_KG_DIA * d || dk < -(PESO_TOL_KG + PESO_PER_KG_DIA * d) || (d >= PESO_DIAS_LARGO && dk / d > PESO_GPD_MAX_LARGO)
+}
 async function _pesoPlausible(animalId, kg, fecha) {
   // Fechas imposibles y pesaje repetido el mismo día (13-10-2026)
   const an = await db.animales.get(animalId)
@@ -1043,8 +1060,7 @@ async function _pesoPlausible(animalId, kg, fecha) {
   if (!antes) return true
   const dias = Math.max(1, (fecha - antes.fecha)/DIA_MS_COL)
   const gdp = (kg - antes.pesoKg)/dias*1000
-  const cambio = Math.abs(kg - antes.pesoKg)/antes.pesoKg
-  if (gdp > 2500 || gdp < -1500 || (cambio > 0.4 && dias < 120)) {
+  if (pesoSospechoso(antes.pesoKg, kg, dias)) {
     return await showConfirm(`⚠️ Revisa el peso: ${kg} kg.\n\nEl pesaje anterior fue ${antes.pesoKg} kg el ${ffd(antes.fecha)} (${Math.round(dias)} días antes), lo que da ${Math.round(gdp)} g/día.\n\n¿Guardarlo de todas formas?`)
   }
   return true
@@ -1486,6 +1502,7 @@ async function doLogin(pin) {
     // Mostrar bienvenida solo la primera vez por usuario en este dispositivo
     setTimeout(migracionesPendientes, 2500)
     setTimeout(avisoRevisionGeneral, 7000)
+    setTimeout(()=>_actualizarBadgeIntegridad(), 500)
     const key = 'bienvenida_' + USER?.id
     const visto = localStorage.getItem(key)
     if (!visto) {
@@ -2367,7 +2384,7 @@ async function _saveRegistrarLluvia() {
   const MESES_C = ['Ene','Feb','Mar','Abr','May','Jun','Jul','Ago','Sep','Oct','Nov','Dic']
   const dObj = DC(fecha)
   const fechaLabel = `${dObj.getUTCDate()} ${MESES_C[dObj.getUTCMonth()]} ${dObj.getUTCFullYear()}`
-  const confirmado = await showConfirm(`¿Confirmar registro de lluvia?\n\n📅 Fecha: ${fechaLabel}\n🌧 Milímetros: ${mmVal} mm${obs ? '\n📝 ' + obs : ''}`)
+  const confirmado = await showConfirm(`${mmVal > REV_LLUVIA_MAX ? '⚠️ ' + mmVal + ' mm es más de lo normal en un día (máx. ' + REV_LLUVIA_MAX + ' mm). Revisa que no sea un error de digitación.\n\n' : ''}¿Confirmar registro de lluvia?\n\n📅 Fecha: ${fechaLabel}\n🌧 Milímetros: ${mmVal} mm${obs ? '\n📝 ' + obs : ''}`)
   if (!confirmado) return
 
   const btn = $('ll-btn')
@@ -5407,6 +5424,7 @@ async function saveIngresarLote(loteId) {
   }
   const fecha=leerFecha('il-f',{etiqueta:'la fecha de ingreso'}); if(fecha===null) return
   if(!await _validarFechaMovimiento(loteId, fecha)) return
+  if(!await _validarPotrerosLibres([potId], loteId, fecha)) return
   const btn=document.querySelector('#ov .btn-g')
   if(btn){btn.disabled=true;btn.textContent='Ingresando…'}
   try{
@@ -5542,6 +5560,7 @@ async function saveCambiarPotrero(loteId) {
   const aLiberar = ciclosActuales.filter(c=>!selIds.includes(c.potreroId))
   if (!await _validarFechaMovimiento(loteId, fecha, aLiberar.map(c=>c.potreroId))) return
   const aAbrir = selIds.filter(pid=>!idsActuales.has(pid))
+  if (!await _validarPotrerosLibres(aAbrir, loteId, fecha)) return
   const potsDestino = (await Promise.all(selIds.map(pid=>db.potreros.get(pid)))).filter(Boolean)
   const nombresDestino = potsDestino.map(p=>p.nombre).join(', ')
   const ok = await showConfirm(`¿Confirmar que el lote quede en: ${nombresDestino}?\n\n📅 Fecha: ${ffd(fecha)}`)
@@ -6254,6 +6273,7 @@ async function openAvanzarRotacion(loteId) {
 async function saveAvanzarRotacion(loteId, idxAct, idxSig, potIdAct, potIdSig) {
   const fecha = leerFecha('av-f',{etiqueta:'la fecha de movimiento'}); if (fecha === null) return
   if (!await _validarFechaMovimiento(loteId, fecha)) return
+  if (!await _validarPotrerosLibres([potIdSig], loteId, fecha)) return
   const btn=$('av-btn'); if(btn){btn.disabled=true;btn.textContent='Guardando…'}
   try {
     // Cerrar TODOS los ciclos activos del lote (evita huérfanos si el ciclo
@@ -7201,6 +7221,7 @@ async function saveIngresarLoteAPotrero(potreroId) {
   }
   const fechaIngreso=leerFecha('il2-f',{etiqueta:'la fecha de ingreso'}); if(fechaIngreso===null) return
   if(!await _validarFechaMovimiento(loteId, fechaIngreso)) return
+  if(!await _validarPotrerosLibres([potreroId], loteId, fechaIngreso)) return
   const btn=document.querySelector('#ov .btn-g')
   if(btn){btn.disabled=true;btn.textContent='Ingresando…'}
   let cicloId, loteNombre
@@ -7287,6 +7308,7 @@ async function sacarYMover(potreroId, cicloId, nuevoPotId) {
   const ahora = leerFecha('sp-fecha', {etiqueta:'la fecha de salida'})
   if (ahora === null) return
   if (ahora < ciclo.fechaEntrada) { showToast('La fecha de salida no puede ser anterior a la de entrada ('+toD(ciclo.fechaEntrada)+')','err',5000); return }
+  if (!await _validarPotrerosLibres([nuevoPotId], ciclo.loteId, ahora)) return
   const dias  = diasEntre(ciclo.fechaEntrada, ahora)
   closeSheet()
   let nuevoCicloId = null
@@ -8357,6 +8379,22 @@ function rvUpdResumen() {
 // (útil cuando ese ciclo se maneja aparte, p.ej. para actualizarlo en vez de cerrarlo).
 // Un lote no puede salir de un potrero antes de haber entrado: valida la fecha de
 // un movimiento contra la entrada de los ciclos activos que se van a cerrar.
+// Bloqueo (20261210-001): un potrero no puede recibir un lote si otro lote lo está
+// ocupando en esa fecha. Antes solo se detectaba después, en la revisión general.
+async function _validarPotrerosLibres(potIds, loteId, fecha) {
+  const f = truncarDia(fecha)
+  for (const pid of potIds || []) {
+    const cs = await db.ciclos.where('potreroId').equals(pid).toArray()
+    const choque = cs.find(c => c.loteId !== loteId && !c._huerfano && c.fechaEntrada &&
+      truncarDia(c.fechaEntrada) <= f && (c.activo === 1 || (c.fechaSalida && truncarDia(c.fechaSalida) > f)))
+    if (choque) {
+      const pot = await db.potreros.get(pid)
+      showToast(`${pot?.nombre || 'El potrero'} está ocupado por ${choque.nombreLote || 'otro lote'} desde el ${ffd(choque.fechaEntrada)}${choque.activo === 1 ? '' : ' hasta el ' + ffd(choque.fechaSalida)}. Saca primero ese lote o revisa la fecha.`, 'err', 6000)
+      return false
+    }
+  }
+  return true
+}
 async function _validarFechaMovimiento(loteId, fecha, soloPotreros=null) {
   if (!Number.isFinite(fecha)) { showToast('Fecha inválida','err'); return false }
   const act = (await db.ciclos.where({loteId, activo:1}).toArray()).filter(c => !soloPotreros || soloPotreros.includes(c.potreroId))
@@ -8469,8 +8507,6 @@ async function ejecutarVerificacionIntegridad() {
 // Origen: 13-10-2026 se descubrió la lluvia del 1er semestre 2026 triplicada por
 // reimportaciones con fechas corridas; esta revisión existe para que ese tipo de
 // error se detecte solo y no dependa de que alguien lo note.
-const REV_GPD_MAX = 1.5   // kg/día — por encima es casi seguro un error de peso o de arete
-const REV_GPD_MIN = -0.5  // kg/día — pérdidas mayores sugieren error de peso o de arete
 const REV_PRECIO_MIN = 3000, REV_PRECIO_MAX = 15000  // $/kg de venta razonable
 const REV_LLUVIA_MAX = 120 // mm en un día
 
@@ -8547,7 +8583,7 @@ async function revisionGeneralDatos() {
   })
   const gPesDup = grupo('Pesajes', 'Dos pesajes del mismo animal el mismo día', 'alto', 'Duplica el dato y distorsiona la ganancia de peso.')
   const gPesFuera = grupo('Pesajes', 'Pesajes fuera de la estadía del animal', 'medio', 'Pesaje antes de la fecha de ingreso o después de la baja. Suele indicar fechas corridas al importar.')
-  const gGPD = grupo('Pesajes', `Ganancia de peso irreal (fuera de ${REV_GPD_MIN * 1000} a ${REV_GPD_MAX * 1000} g/día)`, 'alto', 'Entre dos pesajes separados al menos 7 días. Suele ser un peso mal digitado o un arete cruzado.')
+  const gGPD = grupo('Pesajes', 'Ganancia o pérdida de peso sospechosa', 'alto', `Entre dos pesajes seguidos: gana más de ${PESO_TOL_KG} kg + ${PESO_GAN_KG_DIA} kg por día, pierde más de ${PESO_TOL_KG} kg + ${PESO_PER_KG_DIA} kg por día, o en mediciones de ${PESO_DIAS_LARGO} días o más supera ${PESO_GPD_MAX_LARGO * 1000} g/día. Suele ser un peso mal digitado o un arete cruzado.`)
   Object.entries(pesA).forEach(([id, ps]) => {
     const a = am[id]; if (!a) return
     const porDia = {}
@@ -8560,9 +8596,9 @@ async function revisionGeneralDatos() {
     const s = ps.filter(p => p.pesoKg > 0).sort((x, y) => x.fecha - y.fecha)
     for (let i = 1; i < s.length; i++) {
       const d = (dia(s[i].fecha) - dia(s[i - 1].fecha)) / D
-      if (d < 7) continue
+      if (d < 1) continue
       const g = (s[i].pesoKg - s[i - 1].pesoKg) / d
-      if (g > REV_GPD_MAX || g < REV_GPD_MIN) gGPD.push(`${a.arete}: ${fd(s[i - 1].fecha)} ${s[i - 1].pesoKg} kg → ${fd(s[i].fecha)} ${s[i].pesoKg} kg = ${Math.round(g * 1000)} g/día`)
+      if (pesoSospechoso(s[i - 1].pesoKg, s[i].pesoKg, d)) gGPD.push(`${a.arete}: ${fd(s[i - 1].fecha)} ${s[i - 1].pesoKg} kg → ${fd(s[i].fecha)} ${s[i].pesoKg} kg = ${Math.round(g * 1000)} g/día`)
     }
   })
 
@@ -8666,6 +8702,7 @@ async function ejecutarRevisionGeneral() {
   try { H = await revisionGeneralDatos() }
   catch (e) { if (el) el.innerHTML = `<div class="card mb8" style="border-left:4px solid #C62828"><p class="xs">Error al revisar: ${escH(e.message)}</p></div>`; return }
   try { localStorage.setItem('rev_general_ultima', JSON.stringify({ts: Date.now(), n: H.reduce((t, g) => t + g.items.length, 0)})) } catch (e) {}
+  _actualizarBadgeIntegridad()
   if (!el) return
   if (!H.length) {
     el.innerHTML = `<div class="card mb8" style="background:#E8F5E9;border-left:4px solid #2E7D32"><p class="bold sm" style="color:#2E7D32">✅ No se encontraron inconsistencias</p></div>`
@@ -8685,6 +8722,115 @@ async function ejecutarRevisionGeneral() {
     </details>`).join('')
 }
 
+
+// ═══════════════════════════════════════════════════
+// AUTOCORRECCIÓN DIARIA (20261210-001)
+// ═══════════════════════════════════════════════════
+// Corrige sola SOLO lo que tiene una única respuesta posible. Todo lo que requiere
+// criterio (aretes, pesos sospechosos, ventas, ciclos parecidos pero no idénticos)
+// queda en la revisión para que decida el Administrador 1.
+// Cada cambio queda en config 'auto_cambios' (Config › Integridad › Cambios automáticos).
+async function _esperarDatosAlDia(tablas, maxMs = 60000) {
+  const t0 = Date.now()
+  while (Date.now() - t0 < maxMs) {
+    if (tablas.every(t => _tablasAlDia.has(t))) return true
+    await new Promise(r => setTimeout(r, 1500))
+  }
+  return false
+}
+async function _registrarAutoCambios(textos) {
+  if (!textos.length) return
+  let log = []
+  try { log = JSON.parse(await getCfg('auto_cambios') || '[]') } catch (e) {}
+  const ts = Date.now()
+  log.unshift(...textos.map(t => ({ts, t})))
+  await setCfgSync('auto_cambios', JSON.stringify(log.slice(0, 300)))
+}
+// Punto rojo en "Config" con los casos pendientes de decisión (solo Administrador 1).
+function _actualizarBadgeIntegridad(n) {
+  try {
+    if (n == null) { const u = JSON.parse(localStorage.getItem('rev_general_ultima') || 'null'); n = u?.n || 0 }
+    const a = document.querySelector('a[data-p="config"]'); if (!a) return
+    let b = a.querySelector('.int-badge')
+    if (!n || USER?.rol !== 'Administrador 1') { if (b) b.remove(); return }
+    if (!b) { b = document.createElement('span'); b.className = 'int-badge'; b.style.cssText = 'position:absolute;top:2px;right:18%;background:#C62828;color:#fff;border-radius:9px;padding:0 5px;font-size:.62rem;font-weight:700;line-height:15px'; a.style.position = 'relative'; a.appendChild(b) }
+    b.textContent = n > 99 ? '99+' : String(n)
+  } catch (e) {}
+}
+async function autoCorregirDatos() {
+  if (!puedeEscribir()) return []
+  const cambios = []
+  const fd = ts => ts ? new Date(ts).toLocaleDateString('es-CO', {timeZone:TZ_COL, day:'2-digit', month:'2-digit', year:'numeric'}) : '—'
+  const dia = ts => ts ? truncarDia(ts) : null
+
+  // 1) Ciclos idénticos (mismo lote, potrero, día de entrada, día de salida y estado): se deja uno.
+  const C = await db.ciclos.toArray()
+  const grupos = {}
+  C.forEach(c => { if (c.loteId && c.potreroId && c.fechaEntrada && !c._huerfano) (grupos[[c.loteId, c.potreroId, dia(c.fechaEntrada), dia(c.fechaSalida), c.activo === 1 ? 1 : 0].join('|')] ||= []).push(c) })
+  for (const g of Object.values(grupos).filter(v => v.length > 1)) {
+    g.sort((a, b) => a.id - b.id)
+    for (const c of g.slice(1)) {
+      await fsDelete('ciclos', c.id)
+      cambios.push(`Ciclo duplicado borrado: ${c.nombreLote || 'lote'} en potrero ${c.potreroId}, entrada ${fd(c.fechaEntrada)} (se conservó el registro ${g[0].id})`)
+    }
+  }
+
+  // 2) Lluvias idénticas (mismo día y mismos mm): se deja una. Si los mm difieren, decide el administrador.
+  const LL = await db.lluvias.toArray()
+  const llg = {}
+  LL.forEach(x => { if (x.fecha) (llg[dia(x.fecha) + '|' + x.mm] ||= []).push(x) })
+  for (const g of Object.values(llg).filter(v => v.length > 1)) {
+    g.sort((a, b) => a.id - b.id)
+    for (const x of g.slice(1)) { await fsDelete('lluvias', x.id); cambios.push(`Lluvia repetida borrada: ${fd(x.fecha)}, ${x.mm} mm`) }
+  }
+
+  // 3) Estado de cada potrero según su historial de ciclos (no toca "En manejo" ni potreros sin historial).
+  const PO = await db.potreros.where('activo').equals(1).toArray()
+  for (const p of PO) {
+    if (p.estado === 'EN_MANEJO') continue
+    const tieneHist = (await db.ciclos.where('potreroId').equals(p.id).count()) > 0
+    if (!tieneHist) continue
+    const ok = await estadoSegunHistorial(p.id)
+    const antes = `${ESTADO_POT[p.estado] || p.estado || '—'}${p.fechaSalida && p.estado !== 'OCUPADO' ? ' (salida ' + fd(p.fechaSalida) + ')' : ''}`
+    if (ok.estado === 'OCUPADO') {
+      // Tiene un lote adentro según sus ciclos: debe figurar Ocupado y con ese lote.
+      if (p.estado !== 'OCUPADO' || ok.loteActual !== p.loteActual) {
+        await fsUpdate('potreros', p.id, ok)
+        cambios.push(`Potrero ${p.nombre}: ${antes} → Ocupado (según sus ciclos)`)
+      }
+    } else if (ok.estado === 'EN_DESCANSO') {
+      if (p.estado === 'OCUPADO') {
+        // Figura ocupado pero ningún lote está adentro.
+        await fsUpdate('potreros', p.id, ok)
+        cambios.push(`Potrero ${p.nombre}: Ocupado sin lote → ${describirEstadoPot(ok)} (según sus ciclos)`)
+      } else if (Math.abs(dia(ok.fechaSalida) - dia(p.fechaSalida || 0)) > DIA_MS_COL) {
+        // "Disponible" puesto a mano (potrero recuperado) se respeta; solo se corrige la fecha de la última salida.
+        await fsUpdate('potreros', p.id, {fechaSalida: ok.fechaSalida})
+        cambios.push(`Potrero ${p.nombre}: fecha de última salida ${fd(p.fechaSalida)} → ${fd(ok.fechaSalida)} (según sus ciclos)`)
+      }
+    }
+  }
+
+  // 4) Categoría de machos por peso (regla fija: ≥300 kg = MCB, <300 kg = ML).
+  const [A, P] = await Promise.all([db.animales.where('activo').equals(1).toArray(), db.pesajes.orderBy('fecha').toArray()])
+  const ult = {}; P.forEach(x => { if (x.pesoKg > 0) ult[x.animalId] = x })
+  const ahora = Date.now(), quien = (USER?.nombre || '—') + ' (automático)'
+  for (const a of A) {
+    if (a.categoria !== 'ML' && a.categoria !== 'MCB') continue
+    const w = ult[a.id]?.pesoKg ?? a.pesoInicial
+    if (!(w > 0)) continue
+    const nueva = w >= 300 ? 'MCB' : 'ML'
+    if (nueva === a.categoria) continue
+    await fsUpdate('animales', a.id, {categoria: nueva})
+    await fsAdd('labores', {animalId:a.id, fecha:ahora, tipo:'CAMBIO_CAT', obs:`Categoría cambiada de ${a.categoria} a ${nueva} (peso ${w} kg, regla 300 kg)`, registradoPor:quien, registradoEn:ahora})
+    cambios.push(`${a.arete}: ${a.categoria} → ${nueva} (${w} kg)`)
+  }
+
+  await _registrarAutoCambios(cambios)
+  if (cambios.length) trazar('AUTOCORRECCION', 'SISTEMA', '-', {n: cambios.length})
+  return cambios
+}
+
 // Aviso automático: al iniciar sesión el Administrador 1, una vez al día, corre la
 // revisión en segundo plano y avisa si hay hallazgos de nivel alto.
 async function avisoRevisionGeneral() {
@@ -8692,10 +8838,20 @@ async function avisoRevisionGeneral() {
     if (USER?.rol !== 'Administrador 1') return
     const hoy = new Date().toLocaleDateString('es-CO', {timeZone: TZ_COL})
     if (localStorage.getItem('rev_general_aviso') === hoy) return
+    // Primero la autocorrección, solo con los datos al día con la nube (si no, se deja para la próxima vez).
+    let auto = []
+    if (await _esperarDatosAlDia(['animales','pesajes','ciclos','potreros','lluvias','lotes'])) {
+      try { auto = await autoCorregirDatos() } catch (e) { console.warn('autoCorregirDatos', e) }
+    } else return
     const H = await revisionGeneralDatos()
     localStorage.setItem('rev_general_aviso', hoy)
-    const altos = H.filter(g => g.nivel === 'alto').reduce((t, g) => t + g.items.length, 0)
-    if (altos) showToast(`⚠️ ${altos} posible${altos > 1 ? 's' : ''} inconsistencia${altos > 1 ? 's' : ''} en los datos — revisa Config › Integridad`, 'err', 7000)
+    try { localStorage.setItem('rev_general_ultima', JSON.stringify({ts: Date.now(), n: H.reduce((t, g) => t + g.items.length, 0)})) } catch (e) {}
+    const pend = H.reduce((t, g) => t + g.items.length, 0)
+    const partes = []
+    if (auto.length) partes.push(`🔧 ${auto.length} corrección${auto.length > 1 ? 'es' : ''} automática${auto.length > 1 ? 's' : ''}`)
+    if (pend) partes.push(`⚠️ ${pend} caso${pend > 1 ? 's' : ''} para decidir`)
+    if (partes.length) showToast(partes.join(' · ') + ' — Config › Integridad', pend ? 'err' : 'ok', 7000)
+    _actualizarBadgeIntegridad(pend)
   } catch (e) { console.warn('avisoRevisionGeneral', e) }
 }
 
@@ -8976,6 +9132,9 @@ async function guardarVenta() {
     pxkg = pesoTot > 0 ? totalVenta / pesoTot : 0
   }
 
+  // Precio por kg fuera de rango → confirmar (20261210-001). Antes solo se veía después en la revisión.
+  if (_rvModoPrecio !== 'cabeza' && (pxkg < REV_PRECIO_MIN || pxkg > REV_PRECIO_MAX) &&
+      !await showConfirm(`⚠️ El precio queda en $${Math.round(pxkg).toLocaleString('es-CO')}/kg, fuera del rango normal ($${REV_PRECIO_MIN.toLocaleString('es-CO')}–$${REV_PRECIO_MAX.toLocaleString('es-CO')}).\n\nRevisa el valor o los pesos. ¿Registrar la venta así?`)) return
   const btn = document.getElementById('rv-btn')
   if (btn) { btn.disabled=true; btn.textContent=`Guardando ${selAni.length} animal${selAni.length>1?'es':''}…` }
   // Valor por animal. En "valor total" se reparte por peso y el último animal
@@ -9485,25 +9644,39 @@ async function pgConfig() {
   }
   if(tab==='rendimiento') return tabs + await renderRendimiento()
   if(tab==='integridad'){
+    // 20261210-001: una sola vista. La revisión corre sola al abrir la pestaña y muestra
+    // solo lo que necesita decisión; lo que tiene una única respuesta se corrige solo.
+    let log = []
+    try { log = JSON.parse(await getCfg('auto_cambios') || '[]') } catch (e) {}
+    let ult = null
+    try { ult = JSON.parse(localStorage.getItem('rev_general_ultima') || 'null') } catch (e) {}
+    const fdh = ts => new Date(ts).toLocaleString('es-CO', {timeZone:TZ_COL, day:'2-digit', month:'2-digit', year:'numeric', hour:'2-digit', minute:'2-digit'})
+    setTimeout(ejecutarRevisionGeneral, 50)
     return tabs + `
       <div class="card mb10" style="border-left:4px solid #1565C0">
-        <p class="bold sm mb8">📋 Revisión general de datos</p>
-        <p class="xs gray mb12">Busca datos inconsistentes en toda la app: aretes repetidos, pesajes duplicados o con fechas imposibles, ganancias de peso irreales, ventas incompletas, ciclos y lotes que no cuadran, lluvias repetidas o corridas. Solo lee, no cambia nada.</p>
-        <button class="btn btn-b" onclick="ejecutarRevisionGeneral()">▶ Revisar todos los datos</button>
+        <p class="bold sm mb4">📋 Casos para decidir</p>
+        <p class="xs gray mb8">La app revisa sola todos los datos cada día y corrige lo que tiene una única respuesta. Aquí quedan solo los casos que necesitan su criterio. Si un caso está bien, toque "✓ Ya revisado" y no vuelve a salir.${ult ? '<br>Última revisión: ' + fdh(ult.ts) : ''}</p>
+        <button class="btn btn-out btn-sm" onclick="ejecutarRevisionGeneral()">↻ Revisar de nuevo</button>
       </div>
       <div id="revision-resultados"></div>
-      <div class="card mb10" style="margin-top:16px">
-        <p class="bold sm mb8">🔍 Verificación de integridad de potreros</p>
-        <p class="xs gray mb12">Revisa que el estado y los días mostrados de cada potrero coincidan con el historial real de ciclos. Útil si notas un potrero con días de ocupación o descanso que no cuadran.</p>
-        <button class="btn btn-b" onclick="ejecutarVerificacionIntegridad()">▶ Ejecutar verificación</button>
-      </div>
-      <div id="integridad-resultados"></div>
-      <div class="card mb10" style="margin-top:16px">
-        <p class="bold sm mb8">🧬 Ciclos duplicados / fantasma</p>
-        <p class="xs gray mb12">Busca registros de rotación duplicados de un mismo lote y potrero (la causa de historiales de rotación con datos repetidos o "fantasma"). Te muestra cada caso para que elijas cuál conservar antes de borrar los demás.</p>
-        <button class="btn btn-b" onclick="ejecutarVerificacionDuplicados()">▶ Buscar duplicados</button>
-      </div>
-      <div id="duplicados-resultados"></div>`
+      <details class="card mb10" style="margin-top:12px;border-left:4px solid #2E7D32">
+        <summary style="cursor:pointer;list-style:none"><p class="bold sm">🔧 Cambios automáticos <span class="xs gray">(${log.length})</span></p>
+          <p class="xs gray" style="margin-top:2px">Ciclos y lluvias idénticos borrados, estado y fecha de salida de potreros según sus ciclos, y categoría ML/MCB por la regla de 300 kg.</p></summary>
+        <div style="margin-top:8px;max-height:320px;overflow:auto">${log.length ? log.slice(0, 100).map(x => `<div style="padding:3px 0;border-top:1px solid #eee"><p class="xs"><span class="gray">${fdh(x.ts)}</span> · ${escH(x.t)}</p></div>`).join('') : '<p class="xs gray">Todavía no hay cambios automáticos.</p>'}</div>
+      </details>
+      <details class="card mb10" style="margin-top:12px">
+        <summary style="cursor:pointer;list-style:none"><p class="bold sm">🧰 Herramientas avanzadas</p><p class="xs gray" style="margin-top:2px">Solo si algo no cuadra después de la revisión automática.</p></summary>
+        <div style="margin-top:10px">
+          <p class="bold xs mb4">🔍 Integridad de potreros</p>
+          <p class="xs gray mb8">Compara el estado y los días de cada potrero con su historial de ciclos.</p>
+          <button class="btn btn-b btn-sm" onclick="ejecutarVerificacionIntegridad()">▶ Ejecutar verificación</button>
+          <div id="integridad-resultados" style="margin-top:8px"></div>
+          <p class="bold xs mb4" style="margin-top:14px">🧬 Ciclos duplicados / fantasma</p>
+          <p class="xs gray mb8">Ciclos parecidos del mismo lote y potrero (entradas a 5 días o menos). Los idénticos ya se borran solos; aquí elige cuál conservar en los demás.</p>
+          <button class="btn btn-b btn-sm" onclick="ejecutarVerificacionDuplicados()">▶ Buscar duplicados</button>
+          <div id="duplicados-resultados" style="margin-top:8px"></div>
+        </div>
+      </details>`
   }
   if(tab==='usuarios'){
     const us=await db.usuarios.where('activo').equals(1).toArray()
@@ -10343,7 +10516,7 @@ async function importarTodo(input) {
         // Aviso de pesos probablemente mal digitados (no se bloquean, se listan para revisar)
         {
           const ant = (await db.pesajes.where('animalId').equals(animalId).toArray()).filter(p=>p.fecha<fechaTs && p.pesoKg>0).sort((x,y)=>y.fecha-x.fecha)[0]
-          if (ant) { const d=Math.max(1,(fechaTs-ant.fecha)/86400000), g=(pesoKg-ant.pesoKg)/d*1000; if (g>2500||g<-1500) revisarPes.push(arete+' ('+Math.round(g)+' g/d)') }
+          if (ant) { const d=Math.max(1,(fechaTs-ant.fecha)/86400000), g=(pesoKg-ant.pesoKg)/d*1000; if (pesoSospechoso(ant.pesoKg, pesoKg, d)) revisarPes.push(arete+' ('+Math.round(g)+' g/d)') }
         }
         await fsAdd('pesajes', {animalId, fecha:fechaTs, pesoKg, metodo:'BASCULA', cc:3, ...(obs&&{obs}), registradoPor:quien, registradoEn:ahora})
         addedPes++
@@ -11246,6 +11419,8 @@ async function init(){
       initFirebaseSync()
       await go('dashboard')
       setTimeout(migracionesPendientes, 2500)
+      setTimeout(avisoRevisionGeneral, 7000)   // 20261210-001: también al reabrir la app con la sesión guardada
+      _actualizarBadgeIntegridad()
     } else {
       await go('login')   // 20261123: pgLogin decide si hace falta la configuración inicial (solo si la nube no tiene usuarios)
     }
