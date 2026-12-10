@@ -11,7 +11,7 @@
 <meta name="apple-touch-fullscreen" content="yes">
 <link rel="apple-touch-icon" href="icon-180.png?v=20260716-002">
 <script>
-const APP_VERSION = '20261210-001'
+const APP_VERSION = '20261210-002'
 
 // ── Service Worker ────────────────────────────────────────────────
 if ('serviceWorker' in navigator) {
@@ -8583,7 +8583,7 @@ async function revisionGeneralDatos() {
   })
   const gPesDup = grupo('Pesajes', 'Dos pesajes del mismo animal el mismo día', 'alto', 'Duplica el dato y distorsiona la ganancia de peso.')
   const gPesFuera = grupo('Pesajes', 'Pesajes fuera de la estadía del animal', 'medio', 'Pesaje antes de la fecha de ingreso o después de la baja. Suele indicar fechas corridas al importar.')
-  const gGPD = grupo('Pesajes', 'Ganancia o pérdida de peso sospechosa', 'alto', `Entre dos pesajes seguidos: gana más de ${PESO_TOL_KG} kg + ${PESO_GAN_KG_DIA} kg por día, pierde más de ${PESO_TOL_KG} kg + ${PESO_PER_KG_DIA} kg por día, o en mediciones de ${PESO_DIAS_LARGO} días o más supera ${PESO_GPD_MAX_LARGO * 1000} g/día. Suele ser un peso mal digitado o un arete cruzado.`)
+  const gGPD = grupo('Pesajes', 'Ganancia o pérdida de peso sospechosa', 'alto', `Entre dos pesajes seguidos: gana más de ${PESO_TOL_KG} kg + ${String(PESO_GAN_KG_DIA).replace('.', ',')} kg por día, pierde más de ${PESO_TOL_KG} kg + ${String(PESO_PER_KG_DIA).replace('.', ',')} kg por día, o en mediciones de ${PESO_DIAS_LARGO} días o más supera ${(PESO_GPD_MAX_LARGO * 1000).toLocaleString('es-CO')} g/día. Suele ser un peso mal digitado o un arete cruzado.`)
   Object.entries(pesA).forEach(([id, ps]) => {
     const a = am[id]; if (!a) return
     const porDia = {}
@@ -8695,14 +8695,22 @@ async function marcarRevisado(clave) {
   ejecutarRevisionGeneral()
 }
 
-async function ejecutarRevisionGeneral() {
+async function ejecutarRevisionGeneral(conAuto = false) {
   const el = document.getElementById('revision-resultados')
   if (el) el.innerHTML = '<p class="xs gray center" style="padding:16px">⏳ Revisando todos los datos…</p>'
+  if (conAuto && puedeEscribir()) {
+    try {
+      const auto = await autoCorregirDatos()
+      showToast(auto.length ? `🔧 ${auto.length} corrección${auto.length > 1 ? 'es' : ''} automática${auto.length > 1 ? 's' : ''}` : '✓ Nada para corregir automáticamente', 'ok', 3500)
+      if (auto.length) { setTimeout(() => goRefrescar(PAGE, PARAMS), 300); return }
+    } catch (e) { console.warn('autoCorregirDatos', e) }
+  }
   let H
   try { H = await revisionGeneralDatos() }
   catch (e) { if (el) el.innerHTML = `<div class="card mb8" style="border-left:4px solid #C62828"><p class="xs">Error al revisar: ${escH(e.message)}</p></div>`; return }
   try { localStorage.setItem('rev_general_ultima', JSON.stringify({ts: Date.now(), n: H.reduce((t, g) => t + g.items.length, 0)})) } catch (e) {}
   _actualizarBadgeIntegridad()
+  { const u = document.getElementById('rev-ultima'); if (u) u.textContent = 'Última revisión: ' + new Date().toLocaleString('es-CO', {timeZone:TZ_COL, day:'2-digit', month:'2-digit', year:'numeric', hour:'2-digit', minute:'2-digit'}) }
   if (!el) return
   if (!H.length) {
     el.innerHTML = `<div class="card mb8" style="background:#E8F5E9;border-left:4px solid #2E7D32"><p class="bold sm" style="color:#2E7D32">✅ No se encontraron inconsistencias</p></div>`
@@ -8837,14 +8845,14 @@ async function avisoRevisionGeneral() {
   try {
     if (USER?.rol !== 'Administrador 1') return
     const hoy = new Date().toLocaleDateString('es-CO', {timeZone: TZ_COL})
-    if (localStorage.getItem('rev_general_aviso') === hoy) return
+    if (localStorage.getItem('rev_auto_dia') === hoy) return
     // Primero la autocorrección, solo con los datos al día con la nube (si no, se deja para la próxima vez).
     let auto = []
     if (await _esperarDatosAlDia(['animales','pesajes','ciclos','potreros','lluvias','lotes'])) {
       try { auto = await autoCorregirDatos() } catch (e) { console.warn('autoCorregirDatos', e) }
     } else return
     const H = await revisionGeneralDatos()
-    localStorage.setItem('rev_general_aviso', hoy)
+    localStorage.setItem('rev_auto_dia', hoy)
     try { localStorage.setItem('rev_general_ultima', JSON.stringify({ts: Date.now(), n: H.reduce((t, g) => t + g.items.length, 0)})) } catch (e) {}
     const pend = H.reduce((t, g) => t + g.items.length, 0)
     const partes = []
@@ -9655,8 +9663,8 @@ async function pgConfig() {
     return tabs + `
       <div class="card mb10" style="border-left:4px solid #1565C0">
         <p class="bold sm mb4">📋 Casos para decidir</p>
-        <p class="xs gray mb8">La app revisa sola todos los datos cada día y corrige lo que tiene una única respuesta. Aquí quedan solo los casos que necesitan su criterio. Si un caso está bien, toque "✓ Ya revisado" y no vuelve a salir.${ult ? '<br>Última revisión: ' + fdh(ult.ts) : ''}</p>
-        <button class="btn btn-out btn-sm" onclick="ejecutarRevisionGeneral()">↻ Revisar de nuevo</button>
+        <p class="xs gray mb8">La app revisa sola todos los datos cada día y corrige lo que tiene una única respuesta. Aquí quedan solo los casos que necesitan su criterio. Si un caso está bien, toque "✓ Ya revisado" y no vuelve a salir.<br><span id="rev-ultima">${ult ? 'Última revisión: ' + fdh(ult.ts) : ''}</span></p>
+        <button class="btn btn-out btn-sm" onclick="ejecutarRevisionGeneral(true)">↻ Revisar y corregir ahora</button>
       </div>
       <div id="revision-resultados"></div>
       <details class="card mb10" style="margin-top:12px;border-left:4px solid #2E7D32">
