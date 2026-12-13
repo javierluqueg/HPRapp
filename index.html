@@ -11,7 +11,7 @@
 <meta name="apple-touch-fullscreen" content="yes">
 <link rel="apple-touch-icon" href="icon-180.png?v=20260716-002">
 <script>
-const APP_VERSION = '20261210-002'
+const APP_VERSION = '20261213-001'
 
 // ── Service Worker ────────────────────────────────────────────────
 if ('serviceWorker' in navigator) {
@@ -215,6 +215,7 @@ button{cursor:pointer}
 @keyframes slideDown{from{transform:translateX(-50%) translateY(-12px);opacity:0}to{transform:translateX(-50%) translateY(0);opacity:1}}
 /* 20261123: solo consulta (todo rol distinto de Administrador 1) */
 body.ro .ro-oculto, body.ro .solo-admin{display:none!important}
+#hdr h1.hdr-arete{font-size:1.6rem;font-weight:800;letter-spacing:.03em}
 body.ro #hdrTitle::after{content:' · Solo consulta';font-size:.7em;font-weight:600;opacity:.75}
 </style>
 </head>
@@ -1190,6 +1191,7 @@ async function go(page, params={}) {
   const isApp=!NO_NAV.has(page)
   $('hdr').hidden=!isApp; $('nav').hidden=!isApp
   $('hdrTitle').textContent=TITLES[page]||page
+  $('hdrTitle').classList.remove('hdr-arete')
   $('hdrAct').innerHTML=''
   $('btnBack').hidden=!BACK_P.has(page)
   const active=NAV_MAP[page]||page
@@ -2499,7 +2501,7 @@ async function pgGanado() {
       <div class="row-b">
         <div style="min-width:0">
           <div class="row" style="gap:8px;align-items:center">
-            <span class="bold">${a.arete}</span>
+            <span style="font-size:1.2rem;font-weight:800">${a.arete}</span>
             <span class="badge bg-blue" style="font-size:.7rem">${a.categoria||'—'}</span>
           </div>
           <p class="xs gray mt8">${a.raza||'Sin raza'} · ${lote?lote.nombre:'Sin lote'}</p>
@@ -2715,7 +2717,7 @@ async function reRenderCardsGanado(){
           ${chk}
           <div style="min-width:0">
             <div class="row" style="gap:8px;align-items:center">
-              <span class="bold">${a.arete}</span>
+              <span style="font-size:1.2rem;font-weight:800">${a.arete}</span>
               <span class="badge bg-blue" style="font-size:.7rem">${a.categoria||'—'}</span>
             </div>
             <p class="xs gray mt8">${a.raza||'Sin raza'} · ${lote?lote.nombre:'Sin lote'}</p>
@@ -3419,6 +3421,7 @@ async function pgAnimalFicha({id}) {
   const lote=a.loteId?await db.lotes.get(a.loteId):null
   const tab=_tab['af']||'info'
   $('hdrTitle').textContent=a.arete
+  $('hdrTitle').classList.add('hdr-arete')
   $('hdrAct').innerHTML = a.activo ? `<div class="row" style="gap:6px">
     <button class="btn btn-sm btn-b" onclick="openEditarAnimal(${id})">✏️ Editar</button>
     <button class="btn btn-sm btn-r" onclick="darBaja(${id})">Baja</button>
@@ -3490,7 +3493,8 @@ async function pgAnimalFicha({id}) {
 
   let body=''
   if(tab==='info') body=`${bajaInfo}<div class="card">
-    ${rowD('Arete',a.arete)} ${rowD('Nombre',a.nombre||'—')} ${rowD('Categoría',CAT[a.categoria]||a.categoria)}
+    <div style="display:flex;justify-content:space-between;align-items:center;padding:9px 0;border-bottom:1px solid #f0f0f0">
+      <span class="sm gray">Arete</span><span style="font-size:1.4rem;font-weight:800">${a.arete}</span></div> ${rowD('Nombre',a.nombre||'—')} ${rowD('Categoría',CAT[a.categoria]||a.categoria)}
     ${rowD('Raza',a.raza||'—')} ${rowD('Color',a.color||'—')} ${rowD('Descripción',a.descripcion||'—')}
     ${rowD('Lote',lote?lote.nombre:'Sin asignar')} ${lote&&a.fechaLote?rowD('Fecha al lote',ffd(a.fechaLote)):''}
     ${rowD('Peso inicial',`${a.pesoInicial||0} kg`)} ${rowD('Peso actual',`${pesoAct.toFixed(1)} kg`)}
