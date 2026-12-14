@@ -11,7 +11,7 @@
 <meta name="apple-touch-fullscreen" content="yes">
 <link rel="apple-touch-icon" href="icon-180.png?v=20260716-002">
 <script>
-const APP_VERSION = '20261213-005'
+const APP_VERSION = '20261213-006'
 
 // ── Service Worker ────────────────────────────────────────────────
 if ('serviceWorker' in navigator) {
@@ -8701,6 +8701,25 @@ async function marcarRevisado(clave) {
   ejecutarRevisionGeneral()
 }
 
+// Marcar como revisados todos los hallazgos de un grupo (idx) o de toda la lista (idx = -1).
+let _revGrupos = []
+async function marcarRevisadoTodos(idx = -1) {
+  if (USER?.rol !== 'Administrador 1') return
+  const grupos = idx >= 0 ? [_revGrupos[idx]].filter(Boolean) : _revGrupos
+  const claves = []
+  grupos.forEach(g => g.items.forEach(t => claves.push(g.titulo + '|' + t)))
+  if (!claves.length) return
+  const txt = idx >= 0 ? `los ${claves.length} casos de "${grupos[0].titulo}"` : `los ${claves.length} casos de la lista`
+  if (!confirm(`¿Marcar ${txt} como revisados?\n\nNo volverán a salir.`)) return
+  let ign = []
+  try { ign = JSON.parse(await getCfg('rev_ignorados') || '[]') } catch (e) {}
+  const set = new Set(ign)
+  claves.forEach(c => set.add(c))
+  await setCfgSync('rev_ignorados', JSON.stringify([...set]))
+  showToast(`✓ ${claves.length} caso${claves.length > 1 ? 's' : ''} marcado${claves.length > 1 ? 's' : ''} como revisado${claves.length > 1 ? 's' : ''}`, 'ok')
+  ejecutarRevisionGeneral()
+}
+
 async function ejecutarRevisionGeneral(conAuto = false) {
   const el = document.getElementById('revision-resultados')
   if (el) el.innerHTML = '<p class="xs gray center" style="padding:16px">⏳ Revisando todos los datos…</p>'
@@ -8726,12 +8745,16 @@ async function ejecutarRevisionGeneral(conAuto = false) {
   const orden = {alto: 0, medio: 1, bajo: 2}
   H.sort((a, b) => orden[a.nivel] - orden[b.nivel])
   const total = H.reduce((t, g) => t + g.items.length, 0)
-  el.innerHTML = `<p class="xs gray mb8">${total} hallazgo${total > 1 ? 's' : ''} en ${H.length} grupo${H.length > 1 ? 's' : ''}. Toca cada grupo para ver el detalle.</p>` +
-    H.map(g => `<details class="card mb8" style="border-left:4px solid ${col[g.nivel]}">
+  _revGrupos = H
+  const esA1 = USER?.rol === 'Administrador 1'
+  const btnTodo = esA1 ? `<button onclick="marcarRevisadoTodos(-1)" style="width:100%;margin-bottom:8px;border:2px solid #2E7D32;background:#fff;color:#2E7D32;border-radius:10px;padding:8px;font-weight:600;font-size:.85rem;cursor:pointer">✓ Marcar todo como revisado (${total})</button>` : ''
+  el.innerHTML = `<p class="xs gray mb8">${total} hallazgo${total > 1 ? 's' : ''} en ${H.length} grupo${H.length > 1 ? 's' : ''}. Toca cada grupo para ver el detalle.</p>` + btnTodo +
+    H.map((g, gi) => `<details class="card mb8" style="border-left:4px solid ${col[g.nivel]}">
       <summary style="cursor:pointer;list-style:none">
         <p class="bold sm">${escH(g.titulo)} <span style="background:${col[g.nivel]};color:#fff;border-radius:10px;padding:1px 8px;font-size:.72rem">${g.items.length}</span></p>
         <p class="xs gray" style="margin-top:2px">${escH(g.area)}${g.explicacion ? ' · ' + escH(g.explicacion) : ''}</p>
       </summary>
+      ${esA1 && g.items.length > 1 ? `<button onclick="marcarRevisadoTodos(${gi})" style="margin-top:8px;border:1px solid #2E7D32;background:#fff;color:#2E7D32;border-radius:6px;padding:4px 8px;font-size:.72rem;cursor:pointer">✓ Marcar los ${g.items.length} de este grupo como revisados</button>` : ''}
       <div style="margin-top:8px;max-height:320px;overflow:auto">${g.items.map(t => `<div class="row-b" style="padding:3px 0;border-top:1px solid #eee;gap:8px"><p class="xs" style="flex:1">${escH(t)}</p>${USER?.rol === 'Administrador 1' ? `<button onclick="marcarRevisado(decodeURIComponent('${encodeURIComponent(g.titulo + '|' + t).replace(/'/g, '%27')}'))" style="border:1px solid #ccc;background:#fff;border-radius:6px;padding:2px 6px;font-size:.68rem;cursor:pointer;white-space:nowrap">✓ Ya revisado</button>` : ''}</div>`).join('')}</div>
     </details>`).join('')
 }
