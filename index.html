@@ -11,7 +11,7 @@
 <meta name="apple-touch-fullscreen" content="yes">
 <link rel="apple-touch-icon" href="icon-180.png?v=20260716-002">
 <script>
-const APP_VERSION = '20261213-001'
+const APP_VERSION = '20261213-005'
 
 // ── Service Worker ────────────────────────────────────────────────
 if ('serviceWorker' in navigator) {
@@ -1691,7 +1691,7 @@ async function cardOcupacion() {
 }
 
 async function pgDashboard() {
-  const [nombre,areaUtil,metaGdp,ultimoBackup] = await Promise.all([getCfg('nombre_finca'),getCfg('area_util'),getCfg('meta_gdp'),getCfg('ultimo_backup')])
+  const [nombre,areaUtil,metaGdp,ultimoBackup,areaFincaCfg] = await Promise.all([getCfg('nombre_finca'),getCfg('area_util'),getCfg('meta_gdp'),getCfg('ultimo_backup'),getCfg('area_total')])
 
   // ── Lluvias ──────────────────────────────────────
   const ahora30 = Date.now() - 30*86400000
@@ -1916,32 +1916,41 @@ async function pgDashboard() {
           </div>
           <button onclick="logOut()" style="background:rgba(0,0,0,.3);backdrop-filter:blur(4px);border:1px solid rgba(255,255,255,.2);color:rgba(255,255,255,.8);border-radius:8px;padding:7px 11px;font-size:.78rem;flex-shrink:0">Salir</button>
         </div>
-        <!-- KPIs sobre la imagen -->
-        <div style="display:flex;gap:10px;margin-top:18px">
-          <div style="flex:1;background:rgba(255,255,255,.15);backdrop-filter:blur(6px);border:1px solid rgba(255,255,255,.2);border-radius:10px;padding:8px 10px;text-align:center">
-            <p style="font-size:1.25rem;font-weight:800;color:#fff">${animales.length}</p>
-            <p style="font-size:.65rem;color:rgba(255,255,255,.75);margin-top:1px">Animales</p>
+        <!-- KPIs sobre la imagen: inventario actual (20261213-002) -->
+        <div style="display:flex;margin-top:18px;background:rgba(255,255,255,.15);backdrop-filter:blur(6px);border:1px solid rgba(255,255,255,.2);border-radius:12px;padding:14px 6px">
+          <div style="flex:1;text-align:center;min-width:0">
+            <p style="font-size:1.6rem;font-weight:800;color:#fff;line-height:1.15">${animales.length}</p>
+            <p style="font-size:.72rem;color:rgba(255,255,255,.8);margin-top:3px">Animales</p>
           </div>
-          <div style="flex:1;background:rgba(255,255,255,.15);backdrop-filter:blur(6px);border:1px solid rgba(255,255,255,.2);border-radius:10px;padding:8px 10px;text-align:center">
-            <p style="font-size:1.25rem;font-weight:800;color:${gdpProm===null?'rgba(255,255,255,.5)':gdpProm>=metaN?'#A5D6A7':'#FFCC80'}">${gdpProm!==null?gdpProm+'g':'—'}</p>
-            <p style="font-size:.65rem;color:rgba(255,255,255,.75);margin-top:1px">GDP/día · 12m</p>
+          <div style="flex:1.35;text-align:center;min-width:0;border-left:1px solid rgba(255,255,255,.2);border-right:1px solid rgba(255,255,255,.2)">
+            <p style="font-size:1.6rem;font-weight:800;color:#A5D6A7;line-height:1.15;white-space:nowrap">${pesoTotal.toLocaleString('es-CO',{maximumFractionDigits:0})}</p>
+            <p style="font-size:.72rem;color:rgba(255,255,255,.8);margin-top:3px">Kg totales</p>
           </div>
-          <div style="flex:1;background:rgba(255,255,255,.15);backdrop-filter:blur(6px);border:1px solid rgba(255,255,255,.2);border-radius:10px;padding:8px 10px;text-align:center">
-            <p style="font-size:1.25rem;font-weight:800;color:${r12.kgHaAnio>=0?'#90CAF9':'#EF9A9A'}">${r12.kgHaAnio.toFixed(0)}</p>
-            <p style="font-size:.65rem;color:rgba(255,255,255,.75);margin-top:1px">kg/ha útil/año · ${r12.dias<360?'proyectado':'12m'}</p>
+          <div style="flex:1;text-align:center;min-width:0">
+            <p style="font-size:1.6rem;font-weight:800;color:#90CAF9;line-height:1.15">${area>0?(pesoTotal/450/area).toFixed(2):'—'}</p>
+            <p style="font-size:.72rem;color:rgba(255,255,255,.8);margin-top:3px">UGG/ha</p>
           </div>
         </div>
+        ${(()=>{const s=_areaPastoRastrojo(potreros);const pP=s.areaTotal?(s.areaPasto/s.areaTotal*100):0;const pR=s.areaTotal?(s.areaRastrojo/s.areaTotal*100):0;const aF=parseFloat(areaFincaCfg)||0;return `<!-- Área de la finca: total (Config) + útil = pasto + rastrojo (20261213-003) -->
+        <div style="display:flex;margin-top:8px;background:rgba(255,255,255,.1);backdrop-filter:blur(6px);border:1px solid rgba(255,255,255,.18);border-radius:12px;padding:10px 6px">
+          ${aF>0?`<div style="flex:1;text-align:center;min-width:0;border-right:1px solid rgba(255,255,255,.2)">
+            <p style="font-size:.98rem;font-weight:800;color:#FFE082;line-height:1.15;white-space:nowrap">${aF.toLocaleString('es-CO',{maximumFractionDigits:0})} ha</p>
+            <p style="font-size:.66rem;color:rgba(255,255,255,.8);margin-top:3px">Área total</p>
+          </div>`:''}
+          <div style="flex:1;text-align:center;min-width:0">
+            <p style="font-size:.98rem;font-weight:800;color:#fff;line-height:1.15;white-space:nowrap">${s.areaTotal.toLocaleString('es-CO',{minimumFractionDigits:1,maximumFractionDigits:1})} ha</p>
+            <p style="font-size:.66rem;color:rgba(255,255,255,.8);margin-top:3px">Útil${aF>0?' · '+(s.areaTotal/aF*100).toFixed(0)+'%':''}</p>
+          </div>
+          <div style="flex:1;text-align:center;min-width:0;border-left:1px solid rgba(255,255,255,.2);border-right:1px solid rgba(255,255,255,.2)">
+            <p style="font-size:.98rem;font-weight:800;color:#A5D6A7;line-height:1.15;white-space:nowrap">${s.areaPasto.toLocaleString('es-CO',{minimumFractionDigits:1,maximumFractionDigits:1})} ha</p>
+            <p style="font-size:.66rem;color:rgba(255,255,255,.8);margin-top:3px">Pasto · ${pP.toFixed(0)}%</p>
+          </div>
+          <div style="flex:1;text-align:center;min-width:0">
+            <p style="font-size:.98rem;font-weight:800;color:#D7CCC8;line-height:1.15;white-space:nowrap">${s.areaRastrojo.toLocaleString('es-CO',{minimumFractionDigits:1,maximumFractionDigits:1})} ha</p>
+            <p style="font-size:.66rem;color:rgba(255,255,255,.8);margin-top:3px">Rastrojo · ${pR.toFixed(0)}%</p>
+          </div>
+        </div>`})()}
       </div>
-    </div>
-
-
-    <div class="card mb8">
-      <div class="row-b mb4">
-        <p class="bold" style="font-size:.8rem;text-transform:uppercase;letter-spacing:.04em">⚖️ Kilogramos totales</p>
-        <p class="bold green" style="font-size:1.3rem">${pesoTotal.toLocaleString('es-CO',{maximumFractionDigits:0})} kg</p>
-      </div>
-      
-      <div class="row-b"><span class="xs gray">Carga animal</span><span class="xs bold blue">${(pesoTotal/450/area).toFixed(2)} UGG/ha</span></div>
     </div>
 
     <div class="card mb8">
@@ -1962,8 +1971,8 @@ async function pgDashboard() {
       <div class="row-b mb4"><span class="sm bold">Kg ganados en el período</span><span class="bold" style="font-size:1.15rem;color:${rP.produccion>=0?'#2E7D32':'#C62828'}">${rP.produccion>=0?'+':''}${_fmtKg(rP.produccion)} kg</span></div>
       <div class="row-b mb4"><span class="sm bold">Kg / ha útil en el período</span><span class="bold" style="font-size:1.15rem;color:${rP.produccion>=0?'#2E7D32':'#C62828'}">${(rP.produccion/area).toFixed(1)}</span></div>
       <div class="row-b mb4"><span class="sm bold">Kg / ha útil / año${rP.dias<360?` <span class="xs gray" style="font-weight:400">(proyectado con ${Math.round(rP.dias)} días)</span>`:''}</span><span class="bold" style="font-size:1.15rem;color:${rP.kgHaAnio>=0?'#1565C0':'#C62828'}">${rP.kgHaAnio.toFixed(1)}</span></div>
-      <div class="row-b mb4"><span class="xs gray">GDP · ${rP.gdpN} animales</span><span class="xs bold ${rP.gdp===null?'gray':rP.gdp>=metaN?'green':'orange'}">${rP.gdp!==null?rP.gdp+' g/día':'—'}</span></div>
-      ${rP.nMuertes?`<div class="row-b mb4"><span class="xs gray">🔴 Muertes · ${rP.nMuertes} (${rP.pctMort.toFixed(1)}%)</span><span class="xs bold" style="color:#C62828">-${_fmtKg(rP.muertosKg)} kg</span></div>`:''}
+      <div class="row-b mb4"><span class="sm bold">GPD del período <span class="xs gray" style="font-weight:400">(${rP.gdpN} animales)</span></span><span class="bold" style="font-size:1.15rem;color:${rP.gdp===null?'#888':rP.gdp>=0?'#2E7D32':'#C62828'}">${rP.gdp!==null?rP.gdp+' g/día':'—'}</span></div>
+      <div class="row-b mb4"><span class="sm bold">Mortalidad del período <span class="xs gray" style="font-weight:400">(${rP.nMuertes} de ${rP.nExpuestos} animales)</span></span><span class="bold" style="font-size:1.15rem;color:${rP.nMuertes?'#C62828':'#2E7D32'}">${rP.pctMort.toFixed(1)}%${rP.nMuertes?` <span style="font-size:.85rem">(-${_fmtKg(rP.muertosKg)} kg)</span>`:''}</span></div>
       ${porAnio.length>1?`<p class="xs bold" style="margin-top:10px;margin-bottom:4px">Año contra año · kg/ha útil/año</p>
       ${porAnio.map(r=>`<div class="row-b mb4"><span class="xs gray">${r.anio}${r.parcial?' (parcial)':''}</span><span class="xs bold" style="color:${r.kgHaAnio>=0?'#1565C0':'#C62828'}">${r.kgHaAnio.toFixed(1)} <span class="gray" style="font-weight:400">(${r.produccion>=0?'+':''}${_fmtKg(r.produccion)} kg)</span></span></div>`).join('')}`:''}
     </div>
@@ -1975,13 +1984,6 @@ async function pgDashboard() {
       <div class="card kpi"><div class="v green">${disponibles}</div><div class="l">Potreros<br>disponibles</div></div>
       <div class="card kpi"><div class="v blue">${descanso}</div><div class="l">En<br>descanso</div></div>
     </div>
-
-    ${(()=>{const s=_areaPastoRastrojo(potreros);const pP=s.areaTotal?(s.areaPasto/s.areaTotal*100):0;const pR=s.areaTotal?(s.areaRastrojo/s.areaTotal*100):0;return `<div class="card mb8" style="padding:12px 14px;background:#F1F8E9;border-left:4px solid #558B2F">
-      <p class="sm bold" style="color:#33691E;margin-bottom:6px">🌾 Área útil de la finca</p>
-      <div class="row-b"><span class="xs gray">Total</span><span class="sm bold">${s.areaTotal.toFixed(1)} ha</span></div>
-      <div class="row-b"><span class="xs gray">Pasto</span><span class="sm bold" style="color:#2E7D32">${s.areaPasto.toFixed(1)} ha (${pP.toFixed(0)}%)</span></div>
-      <div class="row-b"><span class="xs gray">Rastrojo</span><span class="sm bold" style="color:#8D6E63">${s.areaRastrojo.toFixed(1)} ha (${pR.toFixed(0)}%)</span></div>
-    </div>`})()}
 
     ${(catResumen||catExtra)?`<div class="card mb8">
       <div class="row-b" style="margin-bottom:8px">
