@@ -11,7 +11,7 @@
 <meta name="apple-touch-fullscreen" content="yes">
 <link rel="apple-touch-icon" href="icon-180.png?v=20260716-002">
 <script>
-const APP_VERSION = '20261219-003'
+const APP_VERSION = '20261219-005'
 
 // ── Service Worker ────────────────────────────────────────────────
 if ('serviceWorker' in navigator) {
@@ -974,9 +974,13 @@ function mkOpts(obj, sel='') {
 function mkArr(arr, sel='') {
   return arr.map(v=>`<option${v===sel?' selected':''}>${v}</option>`).join('')
 }
-// Datos de compra informativos (20261219-001): merma de viaje (%) y flete ($/kg sobre kg en origen).
-// El precio de compra (precioPorKg, sobre peso en finca) sigue siendo el único que valoriza al animal.
-// Precio en origen = precioPorKg × (1 − merma/100) − flete (no se guarda, se calcula).
+// Criterio de compra (20261219-005, asesoría externa): la merma de viaje NO es costo y su recuperación NO es ganancia.
+//  · pesoLlegada  = peso medido al llegar a La Palmera (báscula de la finca).
+//  · pesoInicial  = PESO DE COMPRA = pesoLlegada ÷ (1 − merma/100). Es la base del costo, del GPD y de los kg producidos,
+//                   así la recuperación de la merma no cuenta como ganancia. Si no hay merma registrada, pesoInicial = peso medido.
+//  · precioPorKg  = COSTO DE COMPRA $/kg = precio en origen + flete, sobre kg de compra. Costo total = precioPorKg × pesoInicial.
+//  · mermaPct, fletePorKg = datos de la compra. Precio en origen = precioPorKg − fletePorKg (se calcula).
+// Animales anteriores (sin pesoLlegada): precioPorKg quedó liquidado sobre peso de llegada; su costo total en $ es igual de válido.
 function _numONull(v){ if(v===null||v===undefined) return null; const s=String(v).trim().replace('%','').replace(',','.'); if(s==='') return null; const n=parseFloat(s); return isFinite(n)?n:null }
 function _parseMerma(v){ // acepta 3,59 · 3.59% · 0,0359 (celda Excel en formato %)
   if(v===null||v===undefined||String(v).trim()==='') return null
@@ -984,27 +988,18 @@ function _parseMerma(v){ // acepta 3,59 · 3.59% · 0,0359 (celda Excel en forma
   const pct=(!tienePct && Math.abs(n)<1) ? n*100 : n
   return Math.round(pct*100)/100
 }
-// Fila "Origen" de la ficha: precio en origen · merma · flete · incremento (todo calculado salvo merma y flete).
-function _fmtOrigen(a){
-  const parts=[]
-  const po=_precioOrigen(a)
-  if(po!==null) parts.push(`$${Math.round(po).toLocaleString('es-CO')}/kg`)
-  if(a.mermaPct!=null && a.mermaPct!=='') parts.push(`merma ${Number(a.mermaPct).toLocaleString('es-CO',{minimumFractionDigits:1,maximumFractionDigits:1})} %`)
-  if(a.fletePorKg!=null && a.fletePorKg!=='') parts.push(`flete $${Math.round(a.fletePorKg).toLocaleString('es-CO')}/kg`)
-  const t=_traidaPct(a)
-  if(t!==null) parts.push(`incremento ${t>=0?'+':''}${t.toLocaleString('es-CO',{minimumFractionDigits:1,maximumFractionDigits:1})} %`)
-  return parts.join(' · ')
+function _pesoCompraDe(llegada, mermaPct){ return Math.round(llegada/(1-mermaPct/100)*100)/100 }
+const _fmt$ = n => '$'+Math.round(n).toLocaleString('es-CO')
+const _fmtPct1 = n => Number(n).toLocaleString('es-CO',{minimumFractionDigits:1,maximumFractionDigits:1})+' %'
+function _filaCostoCompra(a){
+  if(!a.precioPorKg) return ''
+  const fl=Number(a.fletePorKg)
+  const det=(a.pesoLlegada>0 && a.fletePorKg!=null && a.fletePorKg!=='') ? ` (origen ${_fmt$(a.precioPorKg-fl)} + flete ${_fmt$(fl)})` : ''
+  return rowD('Costo compra', `${_fmt$(a.precioPorKg)}/kg${det}`)
 }
-function _precioOrigen(a){
-  if(!a.precioPorKg || a.mermaPct==null || a.mermaPct==='' || a.fletePorKg==null || a.fletePorKg==='') return null
-  const po=a.precioPorKg*(1-Number(a.mermaPct)/100)-Number(a.fletePorKg)
-  return po>0 ? po : null
-}
-// Incremento por flete y merma (%): cuánto sube el $/kg desde el precio en origen hasta el precio en finca.
-function _traidaPct(a){
-  const pOrigen=_precioOrigen(a)
-  if(pOrigen===null) return null
-  return Math.round((a.precioPorKg/pOrigen-1)*1000)/10
+function _filaPesoCompra(a){
+  if(a.pesoLlegada>0) return rowD('Peso compra', `${Math.round(a.pesoInicial)} kg (calculado) · llegada ${Math.round(a.pesoLlegada)} kg · merma viaje ${_fmtPct1(a.mermaPct)}`)
+  return rowD('Peso inicial', `${a.pesoInicial||0} kg`)
 }
 function rowD(l,v,last=false) {
   return `<div style="display:flex;justify-content:space-between;padding:9px 0;${last?'':'border-bottom:1px solid #f0f0f0'}">
@@ -3369,17 +3364,18 @@ async function pgAnimalNuevo() {
     <div class="field"><label>Fecha de adición al lote</label>
       <input id="an-flote" class="inp" type="date" value="${toD(Date.now())}"></div>
     <div class="inp-row">
-      <div class="field"><label>Peso inicial (kg)</label>
+      <div class="field"><label>Peso inicial / llegada (kg)</label>
         <div class="inp-wrap"><input id="an-peso" class="inp" type="number" inputmode="decimal" placeholder="0"><span class="inp-suf">kg</span></div></div>
-      <div class="field"><label>Costo puesto en finca ($/kg)</label>
+      <div class="field"><label>Costo compra ($/kg, origen + flete)</label>
         <div class="inp-wrap"><input id="an-precio" class="inp" type="number" inputmode="decimal" placeholder="0"><span class="inp-suf">$/kg</span></div></div>
     </div>
     <div class="inp-row">
       <div class="field"><label>Merma de viaje (%)</label>
         <div class="inp-wrap"><input id="an-merma" class="inp" type="number" inputmode="decimal" step="0.01" placeholder="Opcional"><span class="inp-suf">%</span></div></div>
-      <div class="field"><label>Flete ($/kg origen)</label>
+      <div class="field"><label>Flete ($/kg compra)</label>
         <div class="inp-wrap"><input id="an-flete" class="inp" type="number" inputmode="decimal" placeholder="Opcional"><span class="inp-suf">$/kg</span></div></div>
     </div>
+    <p class="xs gray mb8">Con merma: el peso digitado es el de llegada y la app calcula el peso de compra (llegada ÷ (1 − merma)), que es la base del costo y del GPD.</p>
     <div class="field"><label>Fecha de pesaje</label>
       <input id="an-fpeso" class="inp" type="date" value="${toD(Date.now())}"></div>
     <div class="field"><label>Fecha de ingreso a la finca</label>
@@ -3409,7 +3405,9 @@ async function saveAnimal() {
       reusoArete = true
     }
   }
-  const pesoIni=parseFloat($('an-peso')?.value)||0
+  const pesoMedido=parseFloat($('an-peso')?.value)||0
+  const mermaAn=_parseMerma($('an-merma')?.value)
+  const pesoIni = (mermaAn!==null && pesoMedido>0) ? _pesoCompraDe(pesoMedido, mermaAn) : pesoMedido
   const loteId=$('an-lote')?.value?parseInt($('an-lote').value):undefined
   const _fIng = leerFecha('an-fi', {etiqueta:'la fecha de ingreso'}); if (_fIng === null) return
   const _fLote = loteId ? leerFecha('an-flote', {etiqueta:'la fecha de adición al lote'}) : undefined; if (_fLote === null) return
@@ -3420,7 +3418,8 @@ async function saveAnimal() {
     raza:$('an-rz')?.value||'', color:$('an-color')?.value?.trim()||'', descripcion:reusoArete?_conNotaReuso($('an-desc')?.value):($('an-desc')?.value?.trim()||''),
     loteId, fechaLote:loteId?_fLote:undefined,
     pesoInicial:pesoIni, precioPorKg:parseFloat($('an-precio')?.value)||0,
-    mermaPct:_parseMerma($('an-merma')?.value) ?? undefined, fletePorKg:_numONull($('an-flete')?.value) ?? undefined,
+    mermaPct:mermaAn ?? undefined, fletePorKg:_numONull($('an-flete')?.value) ?? undefined,
+    pesoLlegada:(mermaAn!==null && pesoMedido>0) ? pesoMedido : undefined,
     fechaIngreso:_fIng,
     procedencia:$('an-proc')?.value?.trim()||'', estadoSanitario:'SANO', activo:1,
     creadoPor:USER?.nombre||'—', creadoEn:Date.now()
@@ -3431,8 +3430,8 @@ async function saveAnimal() {
   try{
     id=await fsAdd('animales',anData)
     const ahora=Date.now(), quien=USER?.nombre||'—'
-    if(pesoIni>0) pesoId=await fsAdd('pesajes',{animalId:id,fecha:_fPeso,pesoKg:pesoIni,metodo:'BASCULA',cc:3,obs:'Pesaje inicial',registradoPor:quien,registradoEn:ahora})
-    laborId=await fsAdd('labores',{animalId:id,fecha:_fPeso,tipo:$('an-lab')?.value||'PESAJE',pesoKg:pesoIni,obs:'Registro inicial',registradoPor:quien,registradoEn:ahora})
+    if(pesoIni>0) pesoId=await fsAdd('pesajes',{animalId:id,fecha:_fPeso,pesoKg:pesoIni,metodo:'BASCULA',cc:3,obs:(pesoIni!==pesoMedido?`Peso de compra calculado (llegada ${pesoMedido} kg, merma ${mermaAn} %)`:'Pesaje inicial'),registradoPor:quien,registradoEn:ahora})
+    laborId=await fsAdd('labores',{animalId:id,fecha:_fPeso,tipo:$('an-lab')?.value||'PESAJE',pesoKg:pesoMedido,obs:'Registro inicial',registradoPor:quien,registradoEn:ahora})
     if(loteId) await sincronizarNumAnimalesLote(loteId)
   }catch(e){
     console.error('saveAnimal:',e)
@@ -3538,11 +3537,10 @@ async function pgAnimalFicha({id}) {
       <span class="sm gray">Arete</span><span style="font-size:1.4rem;font-weight:800">${a.arete}</span></div> ${rowD('Nombre',a.nombre||'—')} ${rowD('Categoría',CAT[a.categoria]||a.categoria)}
     ${rowD('Raza',a.raza||'—')} ${rowD('Color',a.color||'—')} ${rowD('Descripción',a.descripcion||'—')}
     ${rowD('Lote',lote?lote.nombre:'Sin asignar')} ${lote&&a.fechaLote?rowD('Fecha al lote',ffd(a.fechaLote)):''}
-    ${rowD('Peso inicial',`${a.pesoInicial||0} kg`)} ${rowD('Peso actual',`${pesoAct.toFixed(1)} kg`)}
+    ${_filaPesoCompra(a)} ${rowD('Peso actual',`${pesoAct.toFixed(1)} kg`)}
     ${rowD('Último pesaje',ult?ffd(ult.fecha):'Sin registro')}
-    ${a.precioPorKg?rowD('Costo puesto en finca',`$${Math.round(a.precioPorKg).toLocaleString('es-CO')}/kg`):''}
-    ${(a.mermaPct!=null||a.fletePorKg!=null)?rowD('Origen',_fmtOrigen(a)):''}
-    ${a.precioPorKg&&a.pesoInicial?rowD('Costo total compra',`$${(a.precioPorKg*a.pesoInicial).toLocaleString()}`,true):''}
+    ${_filaCostoCompra(a)}
+    ${a.precioPorKg&&a.pesoInicial?rowD('Costo total compra',`$${Math.round(a.precioPorKg*a.pesoInicial).toLocaleString('es-CO')}`,true):''}
     ${rowD('Ingreso finca',ffd(a.fechaIngreso))} ${rowD('Procedencia',a.procedencia||'—',true)}
   </div>`
 
@@ -3822,14 +3820,9 @@ async function openEditarAnimal(id) {
     </div>
     <div class="field"><label>Fecha de ingreso a la finca</label>
       <input id="ea-fi" class="inp" type="date" value="${a.fechaIngreso?toD(a.fechaIngreso):''}"></div>
-    <div class="field"><label>Costo puesto en finca ($/kg)</label>
+    <div class="field"><label>Costo compra ($/kg)</label>
       <div class="inp-wrap"><input id="ea-precio" class="inp" type="number" inputmode="decimal" placeholder="0" value="${a.precioPorKg||''}"><span class="inp-suf">$/kg</span></div></div>
-    <div class="inp-row">
-      <div class="field"><label>Merma de viaje (%)</label>
-        <div class="inp-wrap"><input id="ea-merma" class="inp" type="number" inputmode="decimal" step="0.01" placeholder="Opcional" value="${a.mermaPct??''}"><span class="inp-suf">%</span></div></div>
-      <div class="field"><label>Flete ($/kg origen)</label>
-        <div class="inp-wrap"><input id="ea-flete" class="inp" type="number" inputmode="decimal" placeholder="Opcional" value="${a.fletePorKg??''}"><span class="inp-suf">$/kg</span></div></div>
-    </div>
+    ${a.pesoLlegada>0?`<p class="xs gray mb8">Compra: llegada ${Math.round(a.pesoLlegada)} kg · merma ${_fmtPct1(a.mermaPct)}${a.fletePorKg!=null?' · flete '+_fmt$(a.fletePorKg)+'/kg':''} (se definen al ingresar la compra)</p>`:''}
     <div class="field"><label>Procedencia</label>
       <input id="ea-proc" class="inp" value="${escH(a.procedencia||'')}"></div>
     <div class="btn-row">
@@ -3870,8 +3863,6 @@ async function saveEditarAnimal(id) {
       descripcion: reusoEA ? _conNotaReuso($('ea-desc')?.value) : ($('ea-desc')?.value?.trim() || ''),
       fechaIngreso: fechaEA,
       precioPorKg:  parseFloat($('ea-precio')?.value)||0,
-      mermaPct:     _parseMerma($('ea-merma')?.value),
-      fletePorKg:   _numONull($('ea-flete')?.value),
       procedencia:  $('ea-proc')?.value?.trim() || '',
     })
   } catch(e) {
@@ -3884,7 +3875,7 @@ async function saveEditarAnimal(id) {
       arete: prev.arete, nombre: prev.nombre, categoria: prev.categoria,
       raza: prev.raza, color: prev.color, descripcion: prev.descripcion,
       fechaIngreso: prev.fechaIngreso, procedencia: prev.procedencia,
-      precioPorKg: prev.precioPorKg||0, mermaPct: prev.mermaPct ?? null, fletePorKg: prev.fletePorKg ?? null
+      precioPorKg: prev.precioPorKg||0
     })
   })
   closeSheet()
@@ -7853,7 +7844,7 @@ async function openDetalleVenta(id) {
     ${a.precioVentaKg||a.precioPorKg||a.comprador||a.obsBaja?`
     <div class="card mb12" style="font-size:.83rem">
       ${a.precioVentaKg?`<div class="row-b mb6"><span class="gray">💰 Precio venta</span><strong>${fmt2(a.precioVentaKg)}/kg</strong></div>`:''}
-      ${a.precioPorKg?`<div class="row-b mb6"><span class="gray">🛒 Costo puesto en finca</span><strong>${fmt2(a.precioPorKg)}/kg</strong></div>`:''}
+      ${a.precioPorKg?`<div class="row-b mb6"><span class="gray">🛒 Costo compra</span><strong>${fmt2(a.precioPorKg)}/kg</strong></div>`:''}
       ${a.comprador?`<div class="row-b mb6"><span class="gray">👤 Comprador</span><strong>${a.comprador}</strong></div>`:''}
       ${a.obsBaja?`<div><span class="gray xs">Obs: </span><span class="xs">${a.obsBaja}</span></div>`:''}
     </div>`:''}
@@ -9470,7 +9461,7 @@ async function exportarVentasExcel() {
     'Fecha Venta':a.fechaBaja?fd(a.fechaBaja):'',
     'Peso Entrada (kg)':a.pesoInicial||0,'Peso Salida (kg)':a.pesoVenta||0,
     'Δ Peso (kg)':((a.pesoVenta||0)-(a.pesoInicial||0)),
-    'Costo puesto en finca $/kg':a.precioPorKg||0,'Costo Total Compra':(a.precioPorKg||0)*(a.pesoInicial||0),
+    'Costo compra $/kg':a.precioPorKg||0,'Costo Total Compra':(a.precioPorKg||0)*(a.pesoInicial||0),
     'Precio Venta $/kg':a.precioVentaKg||0,'Valor Total Venta':a.valorVenta||0,
     'Utilidad':a.valorVenta&&a.precioPorKg&&a.pesoInicial?a.valorVenta-(a.precioPorKg*a.pesoInicial):'',
     'Comprador':a.comprador||''
@@ -10055,10 +10046,10 @@ async function exportarParaImportar(){
     }
 
     // ── ANIMALES ──
-    // Orden de columnas: #, Número, Cat., Lote, Raza, Color, Fecha Ingreso, Peso Inicial, Peso Último Pesaje, Fecha Último Pesaje, Costo puesto en finca, Procedencia, Descripción, Merma (%), Flete ($/kg), Incremento flete y merma (% calculado, no se importa)
+    // Orden de columnas: #, Número, Cat., Lote, Raza, Color, Fecha Ingreso, Peso Inicial, Peso Último Pesaje, Fecha Último Pesaje, Costo compra, Procedencia, Descripción, Merma (%), Flete ($/kg), Peso llegada (kg)
     // Debe coincidir siempre con los índices leídos en importarTodo() más abajo — si cambia este orden, cambiar también allá.
     const wsAnim = XLSX.utils.aoa_to_sheet([
-      ['#','Número','Cat.','Lote','Raza','Color','Fecha Ingreso (DD/MM/AAAA)','Peso Inicial (kg)','Peso Último Pesaje (kg)','Fecha Último Pesaje (DD/MM/AAAA)','Costo puesto en finca ($/kg)','Procedencia','Descripción / Obs.','Merma viaje (%)','Flete ($/kg origen)','Incremento flete y merma (%)'],
+      ['#','Número','Cat.','Lote','Raza','Color','Fecha Ingreso (DD/MM/AAAA)','Peso Inicial / compra (kg)','Peso Último Pesaje (kg)','Fecha Último Pesaje (DD/MM/AAAA)','Costo compra ($/kg)','Procedencia','Descripción / Obs.','Merma viaje (%)','Flete ($/kg compra)','Peso llegada (kg)'],
       ...animales.map((a,i)=>{
         const up = ultimoPesajeMap[a.id]
         return [
@@ -10066,7 +10057,7 @@ async function exportarParaImportar(){
           fd(a.fechaIngreso), a.pesoInicial||0,
           up ? up.pesoKg : '', up ? fd(up.fecha) : '',
           a.precioPorKg||'', a.procedencia||'', a.descripcion||'',
-          a.mermaPct ?? '', a.fletePorKg ?? '', _traidaPct(a) ?? ''
+          a.mermaPct ?? '', a.fletePorKg ?? '', a.pesoLlegada ?? ''
         ]
       })
     ])
@@ -10148,7 +10139,7 @@ async function exportarParaImportar(){
     // ── VENTAS_BAJAS ──
     const inactivos = await db.animales.where('activo').equals(0).toArray()
     const wsVentas = XLSX.utils.aoa_to_sheet([
-      ['Arete *','Categoría','Raza','Causa Baja','Fecha Baja (DD/MM/AAAA)','Peso Venta (kg)','Valor Venta ($)','Precio/kg Venta ($)','Comprador','Lote','Peso Inicial (kg)','Costo puesto en finca ($/kg)','Observación Baja'],
+      ['Arete *','Categoría','Raza','Causa Baja','Fecha Baja (DD/MM/AAAA)','Peso Venta (kg)','Valor Venta ($)','Precio/kg Venta ($)','Comprador','Lote','Peso Inicial (kg)','Costo compra ($/kg)','Observación Baja'],
       ...inactivos.sort((a,b)=>(b.fechaBaja||0)-(a.fechaBaja||0)).map(a=>[
         a.arete, a.categoria||'', a.raza||'', a.causaBaja||'', fd(a.fechaBaja),
         a.pesoVenta||'', a.valorVenta||'', a.precioVentaKg||'',
@@ -10452,7 +10443,9 @@ async function importarTodo(input) {
 
     _showProg(35, 'Importando animales…')
     // ── ANIMALES ───────────────────────────────────
-    // Col 0:#  1:Arete  2:Cat  3:Lote  4:Raza  5:Color  6:FechaIngreso  7:Peso  8:PesoUltimoPesaje(no se importa)  9:FechaUltimoPesaje(no se importa)  10:PrecioCompra  11:Procedencia  12:Desc  13:Merma(%)  14:Flete($/kg origen) — 13 y 14 opcionales
+    // Col 0:#  1:Arete  2:Cat  3:Lote  4:Raza  5:Color  6:FechaIngreso  7:Peso  8:PesoUltimoPesaje(no se importa)  9:FechaUltimoPesaje(no se importa)  10:PrecioCompra  11:Procedencia  12:Desc  13:Merma(%)  14:Flete($/kg compra)  15:PesoLlegada — opcionales.
+    // Con merma y SIN col 15: el peso de col 7 es el de llegada y se calcula el peso de compra (criterio 20261219-005).
+    // Con col 15 (Excel exportado por la app): col 7 ya es el peso de compra y col 15 el de llegada.
     const shAnim = wb.SheetNames.find(s => /ANIMALES?/i.test(s))
     if (shAnim) {
       const esAreteValido = v => {
@@ -10511,6 +10504,7 @@ async function importarTodo(input) {
         const precioKg = parseFloat(String(row[10]||'0').replace(',','.')) || null
         const mermaImp = _parseMerma(row[13])
         const fleteImp = _numONull(row[14])
+        const llegImp  = _numONull(row[15])
         // Si el arete es de un animal ya dado de baja y esta fila ingresa después de esa
         // baja, es un animal distinto: se crea con el MISMO número (sin R) y con la
         // observación de número reutilizado (regla 28-10-2026: la R solo para choques entre activos).
@@ -10541,7 +10535,12 @@ async function importarTodo(input) {
 
         const catRaw = String(row[2]||'').trim()
         const cat = Object.keys(CAT).find(k=>k===catRaw) || Object.keys(CAT).find(k=>CAT[k]===catRaw) || 'HC'
-        const pesoIni   = parseFloat(String(row[7]||'0').replace(',','.')) || 0
+        const pesoCol7  = parseFloat(String(row[7]||'0').replace(',','.')) || 0
+        let pesoIni = pesoCol7, pesoLleg
+        if (mermaImp !== null && pesoCol7 > 0) {
+          if (llegImp) { pesoLleg = llegImp }
+          else { pesoLleg = pesoCol7; pesoIni = _pesoCompraDe(pesoCol7, mermaImp) }
+        }
         const fechaTs   = parseFecha(row[6]) || truncarDia(ahora)
         const loteRaw   = String(row[3]||'').trim()
         const loteNorm  = loteRaw ? (/^\d+$/.test(loteRaw) ? 'LOTE '+loteRaw : /^lote\s+\d+$/i.test(loteRaw) ? 'LOTE '+loteRaw.replace(/^lote\s+/i,'') : loteRaw) : ''
@@ -10557,12 +10556,12 @@ async function importarTodo(input) {
           estadoSanitario:'SANO', activo:1, fechaIngreso:fechaTs,
           loteId, fechaLote:loteId?fechaTs:undefined,
           precioPorKg:precioKg,
-          mermaPct:mermaImp ?? undefined, fletePorKg:fleteImp ?? undefined,
+          mermaPct:mermaImp ?? undefined, fletePorKg:fleteImp ?? undefined, pesoLlegada:pesoLleg,
           creadoPor:quien, creadoEn:ahora
         })
         if (pesoIni > 0) {
-          await fsAdd('pesajes', {animalId:id, fecha:fechaTs, pesoKg:pesoIni, metodo:'BASCULA', cc:3, obs:'Importado desde Excel', registradoPor:quien, registradoEn:ahora})
-          await fsAdd('labores',  {animalId:id, fecha:fechaTs, tipo:'PESAJE', pesoKg:pesoIni, obs:'Importado desde Excel', registradoPor:quien, registradoEn:ahora})
+          await fsAdd('pesajes', {animalId:id, fecha:fechaTs, pesoKg:pesoIni, metodo:'BASCULA', cc:3, obs:pesoLleg?`Peso de compra calculado (llegada ${pesoLleg} kg, merma ${mermaImp} %)`:'Importado desde Excel', registradoPor:quien, registradoEn:ahora})
+          await fsAdd('labores',  {animalId:id, fecha:fechaTs, tipo:'PESAJE', pesoKg:pesoLleg||pesoIni, obs:'Importado desde Excel', registradoPor:quien, registradoEn:ahora})
         }
         addedA++
       }
