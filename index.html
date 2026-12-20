@@ -11,7 +11,7 @@
 <meta name="apple-touch-fullscreen" content="yes">
 <link rel="apple-touch-icon" href="icon-180.png?v=20260716-002">
 <script>
-const APP_VERSION = '20261219-005'
+const APP_VERSION = '20261220-001'
 
 // ── Service Worker ────────────────────────────────────────────────
 if ('serviceWorker' in navigator) {
@@ -6899,12 +6899,16 @@ function lpActualizarMetodo() {
   const m = $('lp-metodo')?.value
   if ($('lp-terr')) $('lp-terr').style.display = m==='DRON' ? 'none' : ''
   if ($('lp-dron')) $('lp-dron').style.display = m==='DRON' ? '' : 'none'
+  if ($('lp-f-bombas')) $('lp-f-bombas').style.display = m==='ESTACIONARIA' ? 'none' : ''
+  if ($('lp-f-canecas')) $('lp-f-canecas').style.display = m==='ESTACIONARIA' ? '' : 'none'
   lpCalcAgua()
 }
 function lpCalcAgua() {
   const out = $('lp-agua-calc'); if (!out) return
-  const area = _lpN('lp-area'), b = _lpN('lp-bombas')||0, c = _lpN('lp-canecas')||0
-  out.textContent = (area && (b||c)) ? `Agua: ${_lpF((b*20+c*200)/area)} L/ha (${_lpF(b*20+c*200)} L en total)` : 'Agua: se calcula con bombas, canecas y área'
+  const m = $('lp-metodo')?.value, area = _lpN('lp-area')
+  const b = m==='ESTACIONARIA' ? 0 : (_lpN('lp-bombas')||0), c = m==='ESTACIONARIA' ? (_lpN('lp-canecas')||0) : 0
+  const tot = b*20 + c*200
+  out.textContent = tot ? `Volumen aplicado: ${tot.toLocaleString('es-CO')} L${area?' · '+Math.round(tot/area).toLocaleString('es-CO')+' L/ha':''}` : 'Volumen aplicado: se calcula con bombadas o canecas y el área'
 }
 
 function _lpCamposTipo(tipo, l, areaPot) {
@@ -6914,7 +6918,7 @@ function _lpCamposTipo(tipo, l, areaPot) {
   const legacyVol = l.volumen ? _lpFld('Volumen producto (litros) · registro anterior','lp-volumen',_lpF(l.volumen)) : ''
   if (tipo === 'GUADANA') return gas
   if (tipo === 'TOCONEO') return `
-    ${_lp2(_lpFld('N° bombas (20 L)','lp-bombas',_lpF(l.bombas)), gas)}
+    ${_lp2(_lpFld('N° bombadas (20 L)','lp-bombas',_lpF(l.bombas)), gas)}
     <div class="field"><label>Producto</label><input id="lp-productos" class="inp" placeholder="Nombre del producto o mezcla" value="${_esc(l.productos||'')}"></div>
     ${_lpFld('Dosis (cc por bomba de 20 L)','lp-dosis-bomba',_lpF(l.dosisBomba))}
     ${legacyVol}`
@@ -6924,7 +6928,8 @@ function _lpCamposTipo(tipo, l, areaPot) {
     return `
     ${_lp2(_lpSel('Método *','lp-metodo',LP_METODO_FUM,met,'onchange="lpActualizarMetodo()"'), _lpFld('Área aplicada (ha) *','lp-area',areaDef,'decimal','0','oninput="lpCalcAgua()"'))}
     <div id="lp-terr" style="${met==='DRON'?'display:none':''}">
-      ${_lp2(_lpFld('N° bombas (20 L)','lp-bombas',_lpF(l.bombas),'decimal','0','oninput="lpCalcAgua()"'), _lpFld('N° canecas (200 L)','lp-canecas',_lpF(l.canecas),'decimal','0','oninput="lpCalcAgua()"'))}
+      <div id="lp-f-bombas" style="${met==='ESTACIONARIA'?'display:none':''}">${_lpFld('N° bombadas (fumigadora de espalda, 20 L)','lp-bombas',_lpF(l.bombas),'decimal','0','oninput="lpCalcAgua()"')}</div>
+      <div id="lp-f-canecas" style="${met==='ESTACIONARIA'?'':'display:none'}">${_lpFld('N° canecas (estacionaria, 200 L)','lp-canecas',_lpF(l.canecas),'decimal','0','oninput="lpCalcAgua()"')}</div>
       <p id="lp-agua-calc" class="xs gray" style="margin:-4px 0 10px"></p>
     </div>
     <div id="lp-dron" style="${met==='DRON'?'':'display:none'}">
@@ -7009,7 +7014,7 @@ function _lpLeerCampos(tipo) {
     if (o.metodo === 'DRON') {
       o.aguaHa = _lpN('lp-agua-ha'); o.costoDronHa = _lpN('lp-costo-dron')
     } else {
-      o.bombas = _lpN('lp-bombas'); o.canecas = _lpN('lp-canecas')
+      if (o.metodo === 'ESTACIONARIA') o.canecas = _lpN('lp-canecas'); else o.bombas = _lpN('lp-bombas')
       const litros = (o.bombas||0)*20 + (o.canecas||0)*200
       o.aguaHa = litros ? Math.round(litros/o.areaAplicada*100)/100 : null
     }
@@ -7120,7 +7125,7 @@ async function saveEditarLaborPotrero(laborId, potreroId) {
 // Columnas extra de LABORES_POTREROS en el Excel (desde col J). [encabezado, campo, ancho, tipo]
 const LP_XLS_COLS = [
   ['Método (BOMBA/ESTACIONARIA/DRON)','metodo',14,'t'], ['Área aplicada (ha)','areaAplicada',10,'n'],
-  ['N° bombas (20 L)','bombas',9,'n'], ['N° canecas (200 L)','canecas',9,'n'], ['Agua (L/ha)','aguaHa',9,'n'],
+  ['N° bombadas (20 L)','bombas',9,'n'], ['N° canecas (200 L)','canecas',9,'n'], ['Agua (L/ha)','aguaHa',9,'n'],
   ['Mezcla (Producto dosis unidad; ...)','mezcla',34,'m'], ['Costo dron ($/ha)','costoDronHa',11,'n'],
   ['Dosis toconeo (cc/bomba)','dosisBomba',10,'n'],
   ['Tipo cerca (NUEVA/REPARACION)','tipoCerca',12,'t'], ['Clase cerca (PUAS/ELECTRICA)','claseCerca',12,'t'],
@@ -7164,9 +7169,10 @@ function lpDetalleHTML(l, areaPot) {
   if (l.tipo==='FUMIGACION') {
     if (l.metodo) linea('Método', LP_METODO_FUM[l.metodo]||l.metodo)
     if (l.areaAplicada) linea('Área aplicada', _lpF(l.areaAplicada)+' ha')
-    if (l.bombas) linea('Bombas', _lpF(l.bombas)+ph(l.bombas))
-    if (l.canecas) linea('Canecas', _lpF(l.canecas)+ph(l.canecas))
-    if (l.aguaHa) linea('Agua', _lpF(l.aguaHa)+' L/ha')
+    const _tot = (l.bombas||0)*20 + (l.canecas||0)*200
+    if (_tot) linea('Volumen aplicado', [l.canecas?_lpF(l.canecas)+' canecas':'', l.bombas?_lpF(l.bombas)+' bombadas':''].filter(Boolean).join(' + ')
+      +` = ${_tot.toLocaleString('es-CO')} L`+(l.areaAplicada?` · <span class="bold">${Math.round(_tot/l.areaAplicada).toLocaleString('es-CO')} L/ha</span>`:' · L/ha sin área aplicada'))
+    else if (l.aguaHa) linea('Volumen aplicado', _lpF(l.aguaHa)+' L/ha'+(area?` = ${Math.round(l.aguaHa*area).toLocaleString('es-CO')} L`:''))
     if (Array.isArray(l.mezcla) && l.mezcla.length) linea('Productos', l.mezcla.map(m => {
       const u = (m.unidad||'L/ha').split('/')[0]
       const tot = (m.dosis!=null && area) ? ` → ${_lpF(m.dosis*area)} ${u}` : ''
@@ -7175,7 +7181,7 @@ function lpDetalleHTML(l, areaPot) {
     if (l.costoDronHa) linea('Servicio dron', '$'+Math.round(l.costoDronHa).toLocaleString('es-CO')+'/ha'+(area?' → $'+Math.round(l.costoDronHa*area).toLocaleString('es-CO'):''))
   }
   if (l.tipo==='TOCONEO') {
-    if (l.bombas) linea('Bombas', _lpF(l.bombas)+ph(l.bombas))
+    if (l.bombas) linea('Volumen aplicado', `${_lpF(l.bombas)} bombadas = ${(l.bombas*20).toLocaleString('es-CO')} L`+(area?` · ${Math.round(l.bombas*20/area).toLocaleString('es-CO')} L/ha`:''))
     if (l.dosisBomba) linea('Dosis', _lpF(l.dosisBomba)+' cc/bomba'+(l.bombas?' → '+_lpF(l.dosisBomba*l.bombas/1000)+' L de producto':''))
   }
   if (l.tipo==='CERCA') {
@@ -7199,7 +7205,7 @@ function lpDetalleHTML(l, areaPot) {
   const _mz = Array.isArray(l.mezcla) && l.mezcla.length
   if (l.productos && !_mz && l.tipo!=='TOCONEO') linea('Producto', l.productos)
   if (l.productos && l.tipo==='TOCONEO') linea('Producto', l.productos)
-  if (l.volumen) linea('Volumen producto', _lpF(l.volumen)+' L'+ph(l.volumen))
+  if (l.volumen) linea('Producto aplicado', _lpF(l.volumen)+' L'+(area?` (${_lpF(l.volumen/area)} L/ha)`:''))
   if (l.gasolina) linea('Gasolina', _lpF(l.gasolina)+' gal'+ph(l.gasolina))
   if (l.jornales && area && l.tipo!=='CERCA') linea('Jornales/ha', _lpF(l.jornales/area))
   return L.map(x=>`<p class="xs gray mt4">${x}</p>`).join('')
