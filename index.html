@@ -11,7 +11,7 @@
 <meta name="apple-touch-fullscreen" content="yes">
 <link rel="apple-touch-icon" href="icon-180.png?v=20260716-002">
 <script>
-const APP_VERSION = '20261222-001'
+const APP_VERSION = '20261222-002'
 
 // ── Service Worker ────────────────────────────────────────────────
 if ('serviceWorker' in navigator) {
@@ -237,7 +237,7 @@ body.ro #hdrTitle::after{content:' · Solo consulta';font-size:.7em;font-weight:
 
 <nav id="nav" hidden>
   <a data-p="dashboard"><span class="ico">🏠</span>Inicio</a>
-  <a data-p="ganado"><span class="ico">🐄</span>Ganado</a>
+  <a data-p="ganado"><span class="ico">🐄</span>Animales</a>
   <a data-p="lotes"><span class="ico">📋</span>Lotes</a>
   <a data-p="potreros"><span class="ico">🌿</span>Potreros</a>
   <a data-p="ventas"><span class="ico">💰</span>Ventas</a>
@@ -322,6 +322,9 @@ db.version(2).stores({
 })
 db.version(3).stores({
   rotaciones: '++id, activo',
+})
+db.version(4).stores({
+  equinos: '++id, clase, fecha',   // 20261222-002: equinos y mulares, aparte de los bovinos
 })
 
 
@@ -518,7 +521,7 @@ async function setCfgSync(k, v) {
 }
 
 // ─── Real-time listeners ──────────────────────────
-const SYNC_TABLES = ['animales','pesajes','labores','potreros','lotes','ciclos','usuarios','laboresPotrero','rotaciones','lluvias']
+const SYNC_TABLES = ['animales','pesajes','labores','potreros','lotes','ciclos','usuarios','laboresPotrero','rotaciones','lluvias','equinos']
 let _unsubscribers = []
 let _suppressRefreshUntil = 0  // Evitar re-render por writes propios
 
@@ -636,7 +639,7 @@ function initFirebaseSync() {
           _resetTs = serverTs
           localStorage.setItem('hpr_reset_ts', String(_resetTs))
           localStorage.setItem('hpr_reset_applied', String(serverTs))
-          const _rt = ['animales','pesajes','labores','potreros','lotes','ciclos','laboresPotrero','rotaciones','lluvias']
+          const _rt = ['animales','pesajes','labores','potreros','lotes','ciclos','laboresPotrero','rotaciones','lluvias','equinos']
           await Promise.all(_rt.map(t => db[t].clear().catch(()=>{})))
           showToast('🔄 Sincronizando datos nuevos...', 'ok', 3000)
           setTimeout(() => initFirebaseSync(), 500)
@@ -647,7 +650,7 @@ function initFirebaseSync() {
         const localDV = localStorage.getItem('hpr_data_version') || ''
         if (serverDV && serverDV !== localDV) {
           localStorage.setItem('hpr_data_version', serverDV)
-          const _rt = ['animales','pesajes','labores','potreros','lotes','ciclos','laboresPotrero','rotaciones','lluvias']
+          const _rt = ['animales','pesajes','labores','potreros','lotes','ciclos','laboresPotrero','rotaciones','lluvias','equinos']
           await Promise.all(_rt.map(t => db[t].clear().catch(()=>{})))
           showToast('🔄 Cargando datos actualizados...', 'ok', 3000)
           setTimeout(() => initFirebaseSync(), 500)
@@ -662,7 +665,7 @@ function initFirebaseSync() {
 
 // ─── Push all local data to Firebase (first sync) ─
 async function pushAllToFirebase(showAlert=false) {
-  const tables=['animales','pesajes','labores','potreros','lotes','ciclos','usuarios','laboresPotrero','rotaciones','lluvias']
+  const tables=['animales','pesajes','labores','potreros','lotes','ciclos','usuarios','laboresPotrero','rotaciones','lluvias','equinos']
   showSyncStatus('sync')
   let total=0,errors=0
   for(const t of tables){
@@ -825,7 +828,7 @@ async function renderCardCambiosCat() {
 async function avisarCambiosCategoria() {
   try {
     const lista = await animalesConCambioCat()
-    if (lista.length) showToast(`🔔 ${lista.length} animal${lista.length>1?'es':''} para cambiar de categoría — revisa la pestaña Ganado`, 'info', 5000)
+    if (lista.length) showToast(`🔔 ${lista.length} animal${lista.length>1?'es':''} para cambiar de categoría — revisa la pestaña Animales`, 'info', 5000)
   } catch(e) {}
 }
 
@@ -1189,7 +1192,7 @@ function closeSheet() { const ov=$('ov'); if(ov)ov.classList.remove('show') }
 // NAVEGACIÓN
 // ═══════════════════════════════════════════════════
 const TITLES = {
-  dashboard:'HPRapp', ganado:'Ganado', 'animal-nuevo':'Nuevo animal', 'animal-ficha':'Animal',
+  dashboard:'HPRapp', ganado:'Animales', 'animal-nuevo':'Nuevo animal', 'animal-ficha':'Animal',
   lotes:'Lotes', 'lote-nuevo':'Nuevo lote', 'lote-ficha':'Lote',
   potreros:'Potreros', 'potrero-nuevo':'Nuevo potrero', 'potrero-ficha':'Potrero',
   'rotacion-nueva':'Nueva rotación', 'rotacion-ficha':'Rotación',
@@ -1529,7 +1532,7 @@ async function doLogin(pin) {
     try{sessionStorage.setItem('hpr_user',JSON.stringify(USER))}catch(e){}
     initFirebaseSync()
     // Mostrar bienvenida solo la primera vez por usuario en este dispositivo
-    setTimeout(migracionesPendientes, 2500)
+    setTimeout(migracionesPendientes, 2500); setTimeout(cargaInicialEquinos, 4000)
     setTimeout(avisoRevisionGeneral, 7000)
     setTimeout(()=>_actualizarBadgeIntegridad(), 500)
     const key = 'bienvenida_' + USER?.id
@@ -2492,9 +2495,283 @@ async function _saveRegistrarLluvia() {
 function logOut(){USER=null;_loginUser=null;try{sessionStorage.removeItem('hpr_user')}catch(e){};go('login')}
 
 // ═══════════════════════════════════════════════════
+// EQUINOS Y MULARES (20261222-002)
+// ═══════════════════════════════════════════════════
+// Van en su propia tabla ("equinos"), separados de los bovinos, para no alterar
+// inventario, UGG/ha, lotes, ventas ni revisión de datos. Dos clases de registro:
+//  · clase 'cat'    → cantidad por categoría (ids fijos 1..5)
+//  · clase 'evento' → CONTEO | LABOR | MONTA | NACIMIENTO
+const EQ_CATS = [
+  {k:'CAB', id:1, n:'Caballos adultos'},
+  {k:'YEG', id:2, n:'Yeguas'},
+  {k:'P12', id:3, n:'Potros de 1 a 2 años'},
+  {k:'P01', id:4, n:'Potros de 0 a 1 año'},
+  {k:'MUL', id:5, n:'Mulas'},
+]
+const EQ_CAT_N = Object.fromEntries(EQ_CATS.map(c=>[c.k,c.n]))
+const EQ_LABORES = {
+  PURGA:'💊 Purga', VACUNA_EEV:'💉 Vacuna encefalitis equina', VACUNA:'💉 Vacuna (otra)',
+  BANO:'🚿 Baño', CASCOS:'🧲 Cascos / herraje', OTRA:'📝 Otra'
+}
+const EQ_PADRE = {CABALLO:'Caballo', BURRO:'Burro'}
+// Gestación de la yegua: 340 días en promedio; rango normal usado 320–365. Se usa lo
+// mismo con caballo y con burro: los estudios que los comparan difieren en solo ~7 días
+// y no coinciden en cuál es más larga.
+const EQ_GEST = {prom:340, min:320, max:365}
+let _eqBusq = ''
+const _eqEsc = s => String(s??'').replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
+const _eqVal = id => ($(id)?.value||'').trim()
+
+function _aniTabsHtml(act) {
+  const b = (k,t,col) => `<button onclick="go('ganado'${k==='eq'?",{_ani:'eq'}":''})" style="flex:1;padding:10px 6px;border:none;background:none;font-weight:800;font-size:.82rem;cursor:pointer;color:${act===k?col:'#999'};border-bottom:3px solid ${act===k?col:'transparent'};margin-bottom:-2px">${t}</button>`
+  return `<div style="display:flex;border-bottom:2px solid #eee;margin-bottom:12px">${b('bov','🐄 Bovinos','#2E7D32')}${b('eq','🐴 Equinos y mulares','#6D4C41')}</div>`
+}
+
+async function _eqDatos() {
+  const todos = await db.equinos.toArray()
+  const cant = {}; let fechaConteo = 0
+  for (const r of todos) if (r.clase==='cat') { cant[r.cat] = r.cantidad||0; fechaConteo = Math.max(fechaConteo, r.fecha||0) }
+  const eventos = todos.filter(r=>r.clase==='evento').sort((a,b)=>(b.fecha-a.fecha)||((b.registradoEn||0)-(a.registradoEn||0)))
+  return {cant, fechaConteo, eventos}
+}
+
+function _eqTextoEvento(e) {
+  if (e.tipo==='LABOR') return {t:EQ_LABORES[e.labor]||e.labor, d:[_eqQuien(e), e.producto].filter(Boolean).join(' · ')}
+  if (e.tipo==='MONTA') {
+    const est = {ABIERTA:'en gestación', PARTO:'parió', FALLIDA:'no quedó preñada', REPETIDA:'se repitió la monta'}[e.estado]||''
+    return {t:'❤️ Monta', d:`${e.yegua} × ${_eqPadre(e)} · ${est}`}
+  }
+  if (e.tipo==='NACIMIENTO') return {t:e.vivo===0?'⚠️ Parto, cría muerta':'🐣 Nacimiento', d:[e.yegua?'Madre: '+e.yegua:'', e.sexo==='H'?'Hembra':e.sexo==='M'?'Macho':'', e.diasGest?`${e.diasGest} días de gestación`:''].filter(Boolean).join(' · ')}
+  if (e.tipo==='CONTEO') return {t:'📋 Conteo', d:`Total ${e.total}`+(e.antes!=null&&e.antes!==e.total?` (antes ${e.antes})`:'')}
+  return {t:e.tipo, d:''}
+}
+const _eqPadre = e => (EQ_PADRE[e.padreTipo]||'') + (e.padre?' '+e.padre:'')
+const _eqQuien = e => e.animal ? e.animal + (e.cat!=='TODOS'?` (${EQ_CAT_N[e.cat]||''})`:'') : (e.cat==='TODOS'?'Todos':EQ_CAT_N[e.cat]||'')
+
+function _eqFilasHist(eventos) {
+  const q = _eqBusq.toLowerCase()
+  const lista = eventos.filter(e => { if(!q) return true; const x=_eqTextoEvento(e); return (x.t+' '+x.d+' '+(e.obs||'')).toLowerCase().includes(q) })
+  if (!lista.length) return `<p class="sm gray" style="padding:8px 0">${q?'Sin resultados.':'Todavía no hay registros.'}</p>`
+  return lista.map(e => { const x=_eqTextoEvento(e)
+    return `<div style="display:flex;justify-content:space-between;gap:8px;padding:9px 0;border-bottom:1px solid #f0f0f0">
+      <div style="min-width:0"><p class="sm bold">${_eqEsc(x.t)}</p><p class="xs gray" style="margin-top:2px">${_eqEsc(x.d)}</p>${e.obs?`<p class="xs gray" style="margin-top:2px">${_eqEsc(e.obs)}</p>`:''}</div>
+      <div style="flex-shrink:0;text-align:right"><p class="xs gray">${ffd(e.fecha)}</p>${puedeEscribir()&&e.tipo!=='CONTEO'?`<button onclick="eliminarEqEvento(${e.id})" style="border:none;background:none;color:#C62828;font-size:.78rem;padding:8px 0 2px 14px;cursor:pointer">Eliminar</button>`:''}</div>
+    </div>` }).join('')
+}
+async function filtEqHist(v) { _eqBusq=v; const el=$('eqHist'); if(el) el.innerHTML=_eqFilasHist((await _eqDatos()).eventos) }
+
+async function pgEquinos() {
+  const {cant, fechaConteo, eventos} = await _eqDatos()
+  const total = EQ_CATS.reduce((s,c)=>s+(cant[c.k]||0),0)
+  const abiertas = eventos.filter(e=>e.tipo==='MONTA'&&e.estado==='ABIERTA').sort((a,b)=>a.fecha-b.fecha)
+  const esc = puedeEscribir()
+  const inv = `<div class="card">
+    <div class="row-b" style="margin-bottom:4px"><p class="bold">Inventario</p>${esc?`<button class="btn btn-sm btn-gray" onclick="openEditarEqConteo()">✏️ Editar</button>`:''}</div>
+    ${EQ_CATS.map(c=>rowD(c.n, cant[c.k]||0)).join('')}
+    <div style="display:flex;justify-content:space-between;padding:10px 0 2px"><span class="bold">Total</span><span style="font-size:1.2rem;font-weight:800;color:#6D4C41">${total}</span></div>
+    <p class="xs gray">Último conteo: ${ffd(fechaConteo)}</p></div>`
+  const acc = esc?`<div class="btn-row" style="margin-bottom:10px">
+    <button class="btn btn-b" style="padding:12px 4px;font-size:.85rem" onclick="openNuevaEqLabor()">+ Labor</button>
+    <button class="btn btn-b" style="padding:12px 4px;font-size:.85rem" onclick="openNuevaEqMonta()">+ Monta</button>
+    <button class="btn btn-b" style="padding:12px 4px;font-size:.85rem" onclick="openNuevoEqNacimiento()">+ Nacimiento</button></div>`:''
+  const gest = abiertas.length?`<div class="card"><p class="bold" style="margin-bottom:4px">Yeguas en gestación (${abiertas.length})</p>
+    ${abiertas.map(m => { const d=diasDesde(m.fecha), tarde=d>EQ_GEST.max, cerca=d>=EQ_GEST.min
+      return `<div style="padding:10px 0;border-bottom:1px solid #f0f0f0">
+        <div class="row-b"><span class="bold">${_eqEsc(m.yegua)}</span><span class="xs bold" style="color:${tarde?'#C62828':cerca?'#E65100':'#777'}">${tarde?'Pasada de fecha · ':cerca?'Parto cercano · ':''}día ${d}</span></div>
+        <p class="xs gray" style="margin-top:3px">Monta ${ffd(m.fecha)} · ${_eqEsc(_eqPadre(m))}</p>
+        <p class="sm" style="margin-top:3px">Parto probable: <strong>${ffd(m.fecha+EQ_GEST.prom*DIA_MS_COL)}</strong></p>
+        <p class="xs gray" style="margin-top:2px">Entre ${ffd(m.fecha+EQ_GEST.min*DIA_MS_COL)} y ${ffd(m.fecha+EQ_GEST.max*DIA_MS_COL)}</p>
+        ${esc?`<div class="btn-row" style="margin-top:8px"><button class="btn btn-sm btn-g" onclick="openNuevoEqNacimiento(${m.id})">Parió</button><button class="btn btn-sm btn-gray" onclick="confirmarEqFallida(${m.id})">No quedó preñada</button></div>`:''}
+      </div>` }).join('')}</div>`:''
+  const hist = `<div class="card"><p class="bold" style="margin-bottom:6px">Historial</p>
+    ${eventos.length>5||_eqBusq?`<input class="inp" style="margin-bottom:6px" placeholder="🔍 Buscar animal, labor, producto…" value="${_eqEsc(_eqBusq)}" oninput="filtEqHist(this.value)">`:''}
+    <div id="eqHist">${_eqFilasHist(eventos)}</div></div>`
+  return _aniTabsHtml('eq') + inv + acc + gest + hist
+}
+
+// Guarda la cantidad de una categoría (id fijo, para que nunca se duplique entre equipos)
+async function _eqPonerCat(k, datos) {
+  const id = EQ_CATS.find(c=>c.k===k).id
+  if (await db.equinos.get(id)) return fsUpdate('equinos', id, datos)
+  if (_escrituraBloqueada('equinos', id)) return
+  const reg = {clase:'cat', cat:k, cantidad:0, fecha:truncarDia(Date.now()), ...datos}, ts = Date.now()
+  await db.equinos.put({...reg, id, _ts:ts})
+  _suppressRefreshUntil = Date.now() + 4000
+  fsdb.collection('equinos').doc(String(id)).set({...reg, _id:id, _ts:ts}).then(()=>showSyncStatus('ok')).catch(e=>{ showSyncStatus('off'); console.warn('equinos:', e.message) })
+}
+async function _eqSumar(k, n) {
+  const c = await db.equinos.get(EQ_CATS.find(x=>x.k===k).id)
+  await _eqPonerCat(k, {cantidad: Math.max(0,(c?.cantidad||0)+n)})
+}
+async function _eqRestaurar(reg) {   // para deshacer una eliminación
+  const {id, _ts, ...d} = reg, ts = Date.now()
+  await db.equinos.put({...d, id, _ts:ts})
+  fsdb.collection('equinos').doc(String(id)).set({...d, _id:id, _ts:ts}).catch(e=>console.warn('equinos:', e.message))
+}
+const _eqAdd = o => fsAdd('equinos', {clase:'evento', ...o, registradoPor:USER?.nombre||'—', registradoEn:Date.now()})
+const _eqIr = () => go('ganado',{_ani:'eq'})
+let _eqGuardando = false
+async function _eqGuardar(fn) {   // evita doble registro por doble toque
+  if (_eqGuardando) return
+  _eqGuardando = true
+  try { await fn() } catch(e) { console.error('equinos', e); showToast('Error al guardar: '+e.message,'err',4000) } finally { _eqGuardando = false }
+}
+async function _eqNombres() {
+  const s = new Map(); for (const e of (await _eqDatos()).eventos) for (const n of [e.animal,e.yegua]) if(n) s.set(n.toLowerCase(), n)
+  return `<datalist id="eqNoms">${[...s.values()].map(n=>`<option value="${_eqEsc(n)}">`).join('')}</datalist>`
+}
+const _eqTit = t => `<div class="sh-title">${t}<button class="sh-x" onclick="closeSheet()">✕</button></div>`
+const _eqPie = fn => `<div class="btn-row"><button class="btn btn-gray" onclick="closeSheet()">Cancelar</button><button class="btn btn-g" onclick="${fn}">✓ Guardar</button></div>`
+const _eqFechaObs = l => `<div class="field"><label>${l} *</label><input id="eq-fecha" class="inp" type="date" value="${hoyCol()}"></div>`
+const _eqObs = `<div class="field"><label>Observaciones</label><input id="eq-obs" class="inp" placeholder="Opcional"></div>`
+
+// ── Conteo ──
+async function openEditarEqConteo() {
+  const {cant} = await _eqDatos()
+  showSheet(`${_eqTit('📋 Inventario de equinos y mulares')}
+    ${EQ_CATS.map(c=>`<div class="row-b" style="margin-bottom:8px;gap:12px"><span class="sm">${c.n}</span><input id="eq-n-${c.k}" class="inp" style="width:90px;text-align:center" type="number" inputmode="numeric" min="0" step="1" value="${cant[c.k]||0}"></div>`).join('')}
+    ${_eqFechaObs('Fecha del conteo')}
+    <div class="field"><label>Motivo</label><input id="eq-obs" class="inp" placeholder="Ej: venta, muerte, potro que pasó a adulto"></div>
+    ${_eqPie('guardarEqConteo()')}`)
+}
+function guardarEqConteo() { return _eqGuardar(async () => {
+  const nuevo = {}
+  for (const c of EQ_CATS) { const v=_eqVal('eq-n-'+c.k); if(!/^\d{1,4}$/.test(v)) { showToast('Revisa la cantidad de '+c.n,'err'); return } nuevo[c.k]=parseInt(v,10) }
+  const fecha = leerFecha('eq-fecha',{etiqueta:'la fecha del conteo'}); if(fecha===null) return
+  const previos = (await db.equinos.toArray()).filter(r=>r.clase==='cat')
+  const suma = o => EQ_CATS.reduce((s,c)=>s+(o[c.k]||0),0)
+  const antes = Object.fromEntries(previos.map(r=>[r.cat,r.cantidad]))
+  const obs = _eqVal('eq-obs')
+  for (const c of EQ_CATS) await _eqPonerCat(c.k,{cantidad:nuevo[c.k],fecha})
+  const id = await _eqAdd({tipo:'CONTEO',fecha,total:suma(nuevo),antes:suma(antes),detalle:nuevo,obs})
+  await _eqIr()
+  pushUndo('Inventario actualizado', async()=>{ for(const r of previos) await fsUpdate('equinos',r.id,{cantidad:r.cantidad,fecha:r.fecha}); await fsDelete('equinos',id) })
+}) }
+
+// ── Labor ──
+async function openNuevaEqLabor() {
+  showSheet(`${_eqTit('+ Labor')}
+    <div class="field"><label>Labor *</label><select id="eq-lab" class="inp">${mkOpts(EQ_LABORES)}</select></div>
+    <div class="field"><label>A quién *</label><select id="eq-cat" class="inp">${mkOpts({TODOS:'Todos',...EQ_CAT_N})}</select></div>
+    <div class="field"><label>Nombre o seña del animal</label><input id="eq-ani" class="inp" list="eqNoms" autocomplete="off" placeholder="Solo si fue a uno"></div>
+    <div class="field"><label>Producto y dosis</label><input id="eq-prod" class="inp" placeholder="Opcional"></div>
+    ${_eqFechaObs('Fecha')}${_eqObs}${await _eqNombres()}${_eqPie('guardarEqLabor()')}`)
+}
+function guardarEqLabor() { return _eqGuardar(async () => {
+  const fecha = leerFecha('eq-fecha'); if(fecha===null) return
+  const id = await _eqAdd({tipo:'LABOR',labor:_eqVal('eq-lab'),cat:_eqVal('eq-cat'),animal:_eqVal('eq-ani'),producto:_eqVal('eq-prod'),fecha,obs:_eqVal('eq-obs')})
+  await _eqIr()
+  pushUndo('Labor registrada', async()=>fsDelete('equinos',id))
+}) }
+
+// ── Monta ──
+async function openNuevaEqMonta() {
+  showSheet(`${_eqTit('+ Monta')}
+    <div class="field"><label>Yegua (nombre o seña) *</label><input id="eq-yeg" class="inp" list="eqNoms" autocomplete="off"></div>
+    <div class="inp-row"><div class="field"><label>Reproductor *</label><select id="eq-pt" class="inp">${mkOpts(EQ_PADRE)}</select></div>
+    <div class="field"><label>Su nombre</label><input id="eq-pn" class="inp" list="eqNoms" autocomplete="off" placeholder="Opcional"></div></div>
+    ${_eqFechaObs('Fecha de la monta')}${_eqObs}${await _eqNombres()}${_eqPie('guardarEqMonta()')}`)
+}
+function guardarEqMonta() { return _eqGuardar(async () => {
+  const yegua = _eqVal('eq-yeg'); if(!yegua){ $('eq-yeg').focus(); showToast('Escribe cuál yegua','err'); return }
+  const fecha = leerFecha('eq-fecha'); if(fecha===null) return
+  const datos = {tipo:'MONTA',estado:'ABIERTA',yegua,padreTipo:_eqVal('eq-pt'),padre:_eqVal('eq-pn'),fecha,obs:_eqVal('eq-obs')}
+  const abierta = (await _eqDatos()).eventos.find(e=>e.tipo==='MONTA'&&e.estado==='ABIERTA'&&e.yegua.toLowerCase()===yegua.toLowerCase())
+  if (abierta && abierta.fecha>fecha) { showToast(`${yegua} ya tiene una monta más reciente (${ffd(abierta.fecha)})`,'err',4500); return }
+  if (abierta && !await showConfirm(`${yegua} ya tiene una monta del ${ffd(abierta.fecha)}.\n\n¿Se repitió la monta? El parto se calculará con la nueva fecha.`)) return
+  const id = await _eqAdd(datos)
+  if (abierta) await fsUpdate('equinos',abierta.id,{estado:'REPETIDA'})
+  await _eqIr()
+  pushUndo('Monta registrada', async()=>{ await fsDelete('equinos',id); if(abierta) await fsUpdate('equinos',abierta.id,{estado:'ABIERTA'}) })
+}) }
+async function confirmarEqFallida(id) {
+  const m = await db.equinos.get(id); if(!m) return
+  if (!await showConfirm(`¿${m.yegua} no quedó preñada o perdió la cría?\n\nSe cierra la gestación y la monta queda en el historial.`)) return
+  await fsUpdate('equinos',id,{estado:'FALLIDA'}); await _eqIr()
+  pushUndo('Gestación cerrada', async()=>fsUpdate('equinos',id,{estado:'ABIERTA'}))
+}
+
+// ── Nacimiento ──
+let _eqFechaConteo = 0
+async function openNuevoEqNacimiento(montaId=null) {
+  const m = montaId ? await db.equinos.get(montaId) : null
+  _eqFechaConteo = (await _eqDatos()).fechaConteo
+  showSheet(`${_eqTit('+ Nacimiento')}
+    <div class="field"><label>Yegua madre${m?'':' (nombre o seña)'}</label><input id="eq-yeg" class="inp" list="eqNoms" autocomplete="off" value="${_eqEsc(m?.yegua||'')}" ${m?'readonly':''}></div>
+    ${m?`<p class="xs gray" style="margin:-6px 0 12px">Monta ${ffd(m.fecha)} · ${_eqEsc(_eqPadre(m))}</p>`:''}
+    <div class="field"><label>Fecha de nacimiento *</label><input id="eq-fecha" class="inp" type="date" value="${hoyCol()}" onchange="eqNacAjustar()"></div>
+    <div class="inp-row"><div class="field"><label>Sexo</label><select id="eq-sexo" class="inp">${mkOpts({'':'Sin dato',H:'Hembra',M:'Macho'})}</select></div>
+    <div class="field"><label>La cría</label><select id="eq-vivo" class="inp" onchange="eqNacAjustar()">${mkOpts({V:'Nació viva',M:'Nació muerta'},'V')}</select></div></div>
+    <div class="field"><label>Inventario</label><select id="eq-sumar" class="inp">${mkOpts({P01:'Sumar a Potros de 0 a 1 año',MUL:'Sumar a Mulas','':'No sumar (ya está contada)'}, m?.padreTipo==='BURRO'?'MUL':'P01')}</select></div>
+    ${_eqObs}${await _eqNombres()}${_eqPie(`guardarEqNacimiento(${m?m.id:'null'})`)}`)
+}
+function eqNacAjustar() {   // cría muerta o nacida antes del último conteo: no se suma
+  const f = fromD(_eqVal('eq-fecha'))
+  if (_eqVal('eq-vivo')==='M' || (Number.isFinite(f) && f < _eqFechaConteo)) $('eq-sumar').value=''
+}
+function guardarEqNacimiento(montaId) { return _eqGuardar(async () => {
+  const fecha = leerFecha('eq-fecha'); if(fecha===null) return
+  const yegua = _eqVal('eq-yeg'), vivo = _eqVal('eq-vivo')==='M'?0:1, sumadoA = vivo?_eqVal('eq-sumar'):''
+  const m = montaId ? await db.equinos.get(montaId)
+    : (yegua ? (await _eqDatos()).eventos.find(e=>e.tipo==='MONTA'&&e.estado==='ABIERTA'&&e.yegua.toLowerCase()===yegua.toLowerCase()) : null)
+  let diasGest = null
+  if (m) {
+    diasGest = diasEntre(m.fecha, fecha)
+    if (diasGest<=0) { showToast('El nacimiento no puede ser antes de la monta ('+ffd(m.fecha)+')','err',4500); return }
+    if ((diasGest<300||diasGest>400) && !await showConfirm(`Van ${diasGest} días desde la monta; lo normal es entre ${EQ_GEST.min} y ${EQ_GEST.max}.\n\nRevisa las fechas. ¿Guardar de todas formas?`)) return
+  }
+  const id = await _eqAdd({tipo:'NACIMIENTO',yegua,fecha,sexo:_eqVal('eq-sexo'),vivo,sumadoA,montaId:m?m.id:null,diasGest,obs:_eqVal('eq-obs')})
+  if (m) await fsUpdate('equinos',m.id,{estado:'PARTO'})
+  if (sumadoA) await _eqSumar(sumadoA, 1)
+  await _eqIr()
+  pushUndo('Nacimiento registrado', async()=>{ await fsDelete('equinos',id); if(m) await fsUpdate('equinos',m.id,{estado:'ABIERTA'}); if(sumadoA) await _eqSumar(sumadoA,-1) })
+}) }
+
+async function eliminarEqEvento(id) {
+  const e = await db.equinos.get(id); if(!e) return
+  if (e.tipo==='MONTA' && e.estado==='PARTO') { showToast('Esta monta tiene un nacimiento. Elimina primero el nacimiento.','err',4500); return }
+  // Si hubo un conteo registrado después del nacimiento, ese conteo manda: no se resta
+  const contado = e.tipo==='NACIMIENTO' && (await _eqDatos()).eventos.some(x=>x.tipo==='CONTEO'&&(x.registradoEn||0)>(e.registradoEn||0))
+  const resta = e.tipo==='NACIMIENTO' && e.sumadoA && !contado
+  const x = _eqTextoEvento(e)
+  if (!await showConfirm(`¿Eliminar este registro?\n\n${x.t} · ${x.d}\n${ffd(e.fecha)}${resta?`\n\nSe resta 1 de ${EQ_CAT_N[e.sumadoA]}.`:''}`)) return
+  const m = e.tipo==='NACIMIENTO' && e.montaId ? await db.equinos.get(e.montaId) : null
+  await fsDelete('equinos',id)
+  if (m) await fsUpdate('equinos',m.id,{estado:'ABIERTA'})
+  if (resta) await _eqSumar(e.sumadoA,-1)
+  await _eqIr()
+  pushUndo('Registro eliminado', async()=>{ await _eqRestaurar(e); if(m) await fsUpdate('equinos',m.id,{estado:'PARTO'}); if(resta) await _eqSumar(e.sumadoA,1) })
+}
+
+// Carga única del primer conteo (libreta de Chucho, 22/12/2026). Solo Administrador 1 y con
+// conexión; consulta primero la nube, así no pisa ni duplica nada desde otro equipo.
+async function cargaInicialEquinos() {
+  const CL = 'carga_equinos_20261222'
+  try {
+    if (USER?.rol !== ROL_ESCRITURA || !navigator.onLine || await getCfg(CL)) return
+    const snap = await fsdb.collection('equinos').get({source:'server'})
+    if (snap.empty) {
+      const fecha = fromD('2026-12-22'), ts = Date.now(), n = {CAB:5,YEG:8,P12:5,P01:5,MUL:4}
+      const regs = EQ_CATS.map(c=>({id:c.id, clase:'cat', cat:c.k, cantidad:n[c.k], fecha}))
+      regs.push({id:6, clase:'evento', tipo:'CONTEO', fecha, total:27, antes:null, detalle:n, obs:'Conteo de Chucho. Las 4 mulas incluyen la vieja.', registradoPor:USER.nombre||'—', registradoEn:ts})
+      const b = fsdb.batch()
+      regs.forEach(({id,...d}) => b.set(fsdb.collection('equinos').doc(String(id)), {...d, _id:id, _ts:ts}))
+      await b.commit()   // primero la nube; si falla, se reintenta en la próxima apertura
+      await db.equinos.bulkPut(regs.map(r=>({...r,_ts:ts})))
+    }
+    await setCfgSync(CL, '1')
+    if (PAGE==='ganado' && PARAMS._ani==='eq') scheduleRefresh()
+  } catch(e) {
+    console.warn('Carga equinos:', e.code, e.message)
+    if (e.code==='permission-denied') await showAlert('La nube no permite guardar la tabla nueva "equinos". Avísale a Claude con una captura de este mensaje.')
+  }
+}
+
+// ═══════════════════════════════════════════════════
 // GANADO – LISTADO
 // ═══════════════════════════════════════════════════
 async function pgGanado() {
+  if (PARAMS._ani==='eq') { _ganSelMode=false; _ganSelected=new Set(); return pgEquinos() }
   const esVerMas = !!PARAMS._ganPage
   if(!esVerMas){ _ganSelMode=false; _ganSelected=new Set(); _ganFiltroAdj=null; _ganFiltroCat=''; _ganBusq='' }
   _ganPage = PARAMS._ganPage || 1
@@ -2508,7 +2785,7 @@ async function pgGanado() {
     for(const a of animales){ a._pesoAct = ultPesoMap[a.id] ?? a.pesoInicial ?? 0 }
   }
   _ganAll=animales
-  if(!animales.length) return `<div class="empty"><div class="eico">🐄</div><p>Sin animales registrados</p>
+  if(!animales.length) return `${_aniTabsHtml('bov')}<div class="empty"><div class="eico">🐄</div><p>Sin animales registrados</p>
     <button class="btn btn-g mt12" style="max-width:220px;margin:12px auto 0" onclick="go('animal-nuevo')">+ Agregar animal</button></div>`
 
   const lotes=await db.lotes.toArray()
@@ -2619,7 +2896,7 @@ async function pgGanado() {
       </button>` : ''
 
   const cardCat = await renderCardCambiosCat()
-  return `${cardCat}${resumenGan}
+  return `${_aniTabsHtml('bov')}${cardCat}${resumenGan}
     <div class="inp-wrap mb8">
       <input id="ganBusq" class="inp" placeholder="🔍 Buscar por arete, raza, color, descripción…" value="${_ganBusq}" oninput="_ganBusq=this.value;filtGanado(this.value);document.getElementById('ganBusqClear').style.display=this.value?'flex':'none'">
       <span id="ganBusqClear" onclick="limpiarBusqGanado()" style="display:${_ganBusq?'flex':'none'};position:absolute;right:10px;top:50%;transform:translateY(-50%);width:24px;height:24px;border-radius:50%;background:#ddd;color:#555;align-items:center;justify-content:center;font-size:.85rem;cursor:pointer;pointer-events:auto">✕</span>
@@ -10050,7 +10327,7 @@ async function subirAFirebase(){
 async function diagnosticoFirestore(){
   showToast('Consultando Firestore...','ok',3000)
   try {
-    const tables=['animales','pesajes','labores','potreros','lotes','ciclos','laboresPotrero','rotaciones','lluvias']
+    const tables=['animales','pesajes','labores','potreros','lotes','ciclos','laboresPotrero','rotaciones','lluvias','equinos']
     const results=[]
     for(const t of tables){
       const snap=await fsdb.collection(t).get()
@@ -10946,11 +11223,11 @@ async function compartirArchivo(tipo) {
     if (tipo === 'json') {
       await setCfg('ultimo_backup', String(Date.now()))
       fsdb.collection('config').doc('ultimo_backup').set({clave:'ultimo_backup', valor:String(Date.now()), _ts:Date.now()}).catch(()=>{})
-      const [animales,pesajes,labores,potreros,lotes,ciclos,lluvias,usuarios,config,laboresPotrero,rotaciones] = await Promise.all([
+      const [animales,pesajes,labores,potreros,lotes,ciclos,lluvias,usuarios,config,laboresPotrero,rotaciones,equinos] = await Promise.all([
         db.animales.toArray(),db.pesajes.toArray(),db.labores.toArray(),db.potreros.toArray(),
-        db.lotes.toArray(),db.ciclos.toArray(),db.lluvias.toArray(),db.usuarios.toArray(),db.config.toArray(),db.laboresPotrero.toArray(),db.rotaciones.toArray()
+        db.lotes.toArray(),db.ciclos.toArray(),db.lluvias.toArray(),db.usuarios.toArray(),db.config.toArray(),db.laboresPotrero.toArray(),db.rotaciones.toArray(),db.equinos.toArray()
       ])
-      const data = JSON.stringify({v:3,app:'HPRapp',ts:Date.now(),animales,pesajes,labores,potreros,lotes,ciclos,lluvias,usuarios,config,laboresPotrero,rotaciones},null,2)
+      const data = JSON.stringify({v:3,app:'HPRapp',ts:Date.now(),animales,pesajes,labores,potreros,lotes,ciclos,lluvias,usuarios,config,laboresPotrero,rotaciones,equinos},null,2)
       blob = new Blob([data], {type:'application/json'})
       filename = `HPRapp-backup-${toD(Date.now())}.json`
     } else if (tipo === 'pdf') {
@@ -11072,11 +11349,11 @@ async function generarPdfBlob() {
 async function exportarBackup(){
   await setCfg('ultimo_backup', String(Date.now()))
   fsdb.collection('config').doc('ultimo_backup').set({clave:'ultimo_backup', valor:String(Date.now()), _ts:Date.now()}).catch(()=>{})
-  const [animales,pesajes,labores,potreros,lotes,ciclos,lluvias,usuarios,config,laboresPotrero,rotaciones]=await Promise.all([
+  const [animales,pesajes,labores,potreros,lotes,ciclos,lluvias,usuarios,config,laboresPotrero,rotaciones,equinos]=await Promise.all([
     db.animales.toArray(),db.pesajes.toArray(),db.labores.toArray(),db.potreros.toArray(),
-    db.lotes.toArray(),db.ciclos.toArray(),db.lluvias.toArray(),db.usuarios.toArray(),db.config.toArray(),db.laboresPotrero.toArray(),db.rotaciones.toArray()
+    db.lotes.toArray(),db.ciclos.toArray(),db.lluvias.toArray(),db.usuarios.toArray(),db.config.toArray(),db.laboresPotrero.toArray(),db.rotaciones.toArray(),db.equinos.toArray()
   ])
-  const data=JSON.stringify({v:3,app:'HPRapp',ts:Date.now(),animales,pesajes,labores,potreros,lotes,ciclos,lluvias,usuarios,config,laboresPotrero,rotaciones},null,2)
+  const data=JSON.stringify({v:3,app:'HPRapp',ts:Date.now(),animales,pesajes,labores,potreros,lotes,ciclos,lluvias,usuarios,config,laboresPotrero,rotaciones,equinos},null,2)
   const a=document.createElement('a')
   a.href=URL.createObjectURL(new Blob([data],{type:'application/json'}))
   a.download=`HPRapp-backup-${toD(Date.now())}.json`
@@ -11092,7 +11369,7 @@ async function importarBackup(input){
     try { await exportarBackup() } catch(e) {}
 
     // Restaurar Dexie
-    await db.transaction('rw',[db.animales,db.pesajes,db.labores,db.potreros,db.lotes,db.ciclos,db.lluvias,db.usuarios,db.config,db.laboresPotrero,db.rotaciones],async()=>{
+    await db.transaction('rw',[db.animales,db.pesajes,db.labores,db.potreros,db.lotes,db.ciclos,db.lluvias,db.usuarios,db.config,db.laboresPotrero,db.rotaciones,db.equinos],async()=>{
       await db.animales.clear();        await db.animales.bulkAdd(d.animales||[])
       await db.pesajes.clear();         await db.pesajes.bulkAdd(d.pesajes||[])
       await db.labores.clear();         await db.labores.bulkAdd(d.labores||[])
@@ -11104,6 +11381,7 @@ async function importarBackup(input){
       await db.config.clear();          await db.config.bulkAdd(d.config||[])
       await db.laboresPotrero.clear();  await db.laboresPotrero.bulkAdd(d.laboresPotrero||[])
       await db.rotaciones.clear();      await db.rotaciones.bulkAdd(d.rotaciones||[])
+      if (d.equinos) { await db.equinos.clear(); await db.equinos.bulkAdd(d.equinos) }  // respaldos anteriores no lo traen: se conserva lo actual
     })
 
     // ── Sincronizar todo a Firebase ──
@@ -11118,7 +11396,7 @@ async function importarBackup(input){
 
     // Subir todos los datos restaurados a Firebase
     showToast('Sincronizando con la nube…','ok',60000)
-    const tablas=['animales','pesajes','labores','potreros','lotes','ciclos','laboresPotrero','rotaciones','lluvias','usuarios']
+    const tablas=['animales','pesajes','labores','potreros','lotes','ciclos','laboresPotrero','rotaciones','lluvias','equinos','usuarios']
     for(const t of tablas){
       const rows=await db[t].toArray()
       const idsBackup=new Set(rows.map(r=>String(r.id)))
@@ -11175,7 +11453,7 @@ async function migrarNombresLote(){
 }
 async function bootstrapFromFirebase(){
   try {
-    const dataTables=['animales','pesajes','labores','potreros','lotes','ciclos','laboresPotrero','rotaciones','lluvias']
+    const dataTables=['animales','pesajes','labores','potreros','lotes','ciclos','laboresPotrero','rotaciones','lluvias','equinos']
 
     // ── 1. Config: solo lee Firestore si config local está vacía ──
     const cfgLocal = await db.config.count()
@@ -11215,7 +11493,7 @@ async function bootstrapFromFirebase(){
 
     if(animalesCount === 0 || usuariosCount === 0){
       // Dexie vacío o reset aplicado — carga inicial desde Firestore
-      const tables=['animales','pesajes','labores','potreros','lotes','ciclos','usuarios','laboresPotrero','rotaciones','lluvias']
+      const tables=['animales','pesajes','labores','potreros','lotes','ciclos','usuarios','laboresPotrero','rotaciones','lluvias','equinos']
       for(const t of tables){
         const snap = await fsdb.collection(t).get()
         if(snap.empty) continue
@@ -11412,7 +11690,7 @@ async function ejecutarResetear() {
   // Red de seguridad: descargar un respaldo completo antes de borrar todo
   try { await exportarBackup() } catch(e) {}
   try {
-    const tables = ['animales','pesajes','labores','potreros','lotes','ciclos','laboresPotrero','rotaciones','lluvias']
+    const tables = ['animales','pesajes','labores','potreros','lotes','ciclos','laboresPotrero','rotaciones','lluvias','equinos']
 
     // 1. Snapshot para deshacer
     _resetSnapshot = {}
@@ -11563,7 +11841,7 @@ async function init(){
       _syncActive = true
       initFirebaseSync()
       await go('dashboard')
-      setTimeout(migracionesPendientes, 2500)
+      setTimeout(migracionesPendientes, 2500); setTimeout(cargaInicialEquinos, 4000)
       setTimeout(avisoRevisionGeneral, 7000)   // 20261210-001: también al reabrir la app con la sesión guardada
       _actualizarBadgeIntegridad()
     } else {
