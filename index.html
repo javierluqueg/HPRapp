@@ -11,7 +11,7 @@
 <meta name="apple-touch-fullscreen" content="yes">
 <link rel="apple-touch-icon" href="icon-180.png?v=20260716-002">
 <script>
-const APP_VERSION = '20261220-001'
+const APP_VERSION = '20261222-001'
 
 // ── Service Worker ────────────────────────────────────────────────
 if ('serviceWorker' in navigator) {
@@ -1629,6 +1629,12 @@ function cerrarBienvenida() {
 //  · Ocupaciones largas se toman como reales (no se pueden verificar); el semáforo de
 //    potreros ya alerta en rojo desde el día 16 mientras ocurren.
 //  · Datos desde el censo inicial: 01/06/2026.
+// DÍAS DE DESCANSO POR POTRERO (20261222-001), en la misma tarjeta y con el mismo período:
+//  · Unidad = cada descanso TERMINADO: días desde que el potrero quedó vacío hasta que volvió a
+//    entrar ganado. Entran los que terminaron (reingreso) dentro del período. Promedio SIMPLE.
+//  · Un descanso en curso no se cuenta hasta el reingreso (aún no se sabe cuánto durará).
+//  · Con dos lotes a la vez, el descanso empieza cuando sale el último.
+//  · Huérfanos, fechas imposibles y pasos de 0 días no son ocupaciones: no cortan un descanso.
 const OCUP_INICIO = colTs(2026, 5, 1)
 // Mismos rangos y colores del semáforo de ocupación (SEM_OCUP / renderSem)
 const OCUP_RANGOS = [
@@ -1637,8 +1643,16 @@ const OCUP_RANGOS = [
   {l:`${SEM_OCUP.amarillo+1}–${SEM_OCUP.rojo}`,   min:SEM_OCUP.amarillo+1,  max:SEM_OCUP.rojo,     color:'#FFC107'},
   {l:`+${SEM_OCUP.rojo}`,                         min:SEM_OCUP.rojo+1,      max:Infinity,          color:'#F44336'},
 ]
+// Mismos rangos y colores del semáforo de descanso (SEM_DESC); gris = menos del mínimo
+const DESC_RANGOS = [
+  {l:`<${SEM_DESC.verde_min}`,                    min:1,                    max:SEM_DESC.verde_min-1, color:'#9E9E9E'},
+  {l:`${SEM_DESC.verde_min}–${SEM_DESC.azul}`,    min:SEM_DESC.verde_min,   max:SEM_DESC.azul,        color:'#4CAF50'},
+  {l:`${SEM_DESC.azul+1}–${SEM_DESC.amarillo}`,   min:SEM_DESC.azul+1,      max:SEM_DESC.amarillo,    color:'#1565C0'},
+  {l:`${SEM_DESC.amarillo+1}–${SEM_DESC.rojo}`,   min:SEM_DESC.amarillo+1,  max:SEM_DESC.rojo,        color:'#FFC107'},
+  {l:`+${SEM_DESC.rojo}`,                         min:SEM_DESC.rojo+1,      max:Infinity,             color:'#F44336'},
+]
 // Color del número grande según el semáforo (amarillo un poco más oscuro para que se lea sobre fondo claro)
-const _ocupColor = d => { const c = semOcup(Math.round(d)).cls; return c === 'on-verde' ? '#2E7D32' : c === 'on-azul' ? '#1565C0' : c === 'on-amarillo' ? '#E6A100' : '#D32F2F' }
+const _semColorNum = c => { return c === 'on-negro' ? '#616161' : c === 'on-verde' ? '#2E7D32' : c === 'on-azul' ? '#1565C0' : c === 'on-amarillo' ? '#E6A100' : '#D32F2F' }
 
 // Período elegido: mismo selector que "Rendimiento por período" (6m · 12m · 📅 Fechas, 12m por defecto).
 // Devuelve D0 (medianoche del primer día) y D1 (último instante del último día, nunca después de hoy).
@@ -1676,12 +1690,40 @@ function calcOcupacion(ciclos, D0, D1) {
     if (d <= 0) continue    // abierta que entró hoy (aún sin 1 día) o cerrada el mismo día (→ Integridad)
     dias.push(d)
   }
+  return _resumenDias(dias, OCUP_RANGOS)
+}
+function _resumenDias(dias, rangos) {
   const n = dias.length
   return {
     n,
     prom: n ? dias.reduce((s, x) => s + x, 0) / n : null,
-    rangos: OCUP_RANGOS.map(r => ({...r, n: dias.filter(x => x >= r.min && x <= r.max).length})),
+    rangos: rangos.map(r => ({...r, n: dias.filter(x => x >= r.min && x <= r.max).length})),
   }
+}
+
+// Descansos terminados en el período (cálculo puro, igual que calcOcupacion)
+function calcDescanso(ciclos, D0, D1) {
+  const porPot = {}
+  for (const c of ciclos) {
+    if (!c || !c.potreroId || !c.fechaEntrada || !Number.isFinite(+c.fechaEntrada) || c._huerfano) continue
+    const E = +c.fechaEntrada
+    const S = (c.fechaSalida && Number.isFinite(+c.fechaSalida)) ? +c.fechaSalida : null
+    if (S !== null && truncarDia(S) <= truncarDia(E)) continue      // 0 días o fecha imposible
+    ;(porPot[c.potreroId] ||= []).push({E, S: S === null ? Infinity : S})
+  }
+  const dias = []
+  for (const cs of Object.values(porPot)) {
+    cs.sort((a, b) => a.E - b.E)
+    let vacio = null    // último día en que el potrero quedó sin ganado
+    for (const c of cs) {
+      if (vacio !== null && vacio !== Infinity && c.E >= D0 && c.E <= D1) {
+        const d = diasEntre(vacio, c.E)
+        if (d > 0) dias.push(d)
+      }
+      vacio = vacio === null ? c.S : Math.max(vacio, c.S)
+    }
+  }
+  return _resumenDias(dias, DESC_RANGOS)
 }
 
 async function cardOcupacion() {
@@ -1696,24 +1738,28 @@ async function cardOcupacion() {
         <div style="flex:1"><label style="font-size:.7rem;color:#888;display:block;margin-bottom:3px">Hasta</label>
           <input type="date" class="inp" style="padding:7px 10px;font-size:.82rem" value="${escH(per.hasta)}" onchange="_seg['oc_hasta']=this.value;go('dashboard')"></div>
       </div>` : ''
-    const cab = `<p class="bold sm mb8">🔄 Días de ocupación</p>
+    const cab = `<p class="bold sm mb8">🔄 Días de ocupación y descanso</p>
       <div class="seg" style="margin-bottom:10px">${btns}</div>${fechas}
       <p class="xs gray mb8">${fdC(per.D0)} → ${fdC(per.D1)}${per.recortado ? ' (desde el inicio de registros)' : ''}</p>`
     if (per.invalido) return `<div class="card mb8">${cab}<p class="xs" style="color:#C62828">La fecha "Desde" es posterior a "Hasta".</p></div>`
-    const r = calcOcupacion(await db.ciclos.toArray(), per.D0, per.D1)
-    if (!r.n) return `<div class="card mb8">${cab}<p class="xs gray">Sin ocupaciones en este período.</p></div>`
-    const pct = x => Math.round(x.n / r.n * 100)
-    const barra = `<div style="display:flex;height:14px;border-radius:7px;overflow:hidden;background:#EEE;margin:10px 0 6px">
+    const ciclos = await db.ciclos.toArray()
+    const bloque = (r, color, que, vacio) => {
+      if (!r.n) return `<p class="xs gray">${vacio}</p>`
+      return `<p style="text-align:center;line-height:1.1"><span style="font-size:2rem;font-weight:900;color:${color(r.prom)}">${(Math.round(r.prom * 10) / 10).toLocaleString('es-CO', {minimumFractionDigits: 1, maximumFractionDigits: 1})}</span>
+        <span style="font-size:.8rem;color:#777"> días promedio de <b>${que}</b> por potrero</span></p>
+      <div style="display:flex;height:14px;border-radius:7px;overflow:hidden;background:#EEE;margin:10px 0 6px">
         ${r.rangos.filter(x => x.n).map(x => `<div style="width:${x.n / r.n * 100}%;background:${x.color}"></div>`).join('')}</div>
       <div style="display:flex;justify-content:space-between;gap:4px">
-        ${r.rangos.map(x => `<span style="font-size:.7rem;color:#555;white-space:nowrap"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${x.color};margin-right:3px"></span>${x.l} d <b>${pct(x)}%</b></span>`).join('')}</div>`
+        ${r.rangos.map(x => `<span style="font-size:.7rem;color:#555;white-space:nowrap;text-align:center;line-height:1.35"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${x.color};margin-right:3px"></span>${escH(x.l)} d<br><b>${Math.round(x.n / r.n * 100)}%</b></span>`).join('')}</div>`
+    }
     return `<div class="card mb8">${cab}
-      <p style="text-align:center;line-height:1.1"><span style="font-size:2rem;font-weight:900;color:${_ocupColor(r.prom)}">${(Math.round(r.prom * 10) / 10).toLocaleString('es-CO', {minimumFractionDigits: 1, maximumFractionDigits: 1})}</span>
-        <span style="font-size:.8rem;color:#777"> días promedio por potrero</span></p>
-      ${barra}</div>`
+      ${bloque(calcOcupacion(ciclos, per.D0, per.D1), d => _semColorNum(semOcup(Math.round(d)).cls), 'ocupación', 'Sin ocupaciones en este período.')}
+      <div style="border-top:1px solid #EEE;margin:12px 0"></div>
+      ${bloque(calcDescanso(ciclos, per.D0, per.D1), d => _semColorNum(semDesc(Math.round(d)).cls), 'descanso', 'Sin descansos terminados en este período.')}
+    </div>`
   } catch (e) {
     console.error('cardOcupacion', e)
-    return `<div class="card mb8"><p class="bold sm">🔄 Días de ocupación</p><p class="xs gray">No se pudo calcular.</p></div>`
+    return `<div class="card mb8"><p class="bold sm">🔄 Días de ocupación y descanso</p><p class="xs gray">No se pudo calcular.</p></div>`
   }
 }
 
